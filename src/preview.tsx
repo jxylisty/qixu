@@ -19,65 +19,91 @@ import { api, Icon, type Item, format, date, launch, type Notify, kinds, copy } 
 const Pdf = lazy(() => import('./pdf'))
 const Markdown = lazy(() => import('./markdown'))
 
-// Skip obsolete requests before they reach the Rust decoding pool.
-let inflight = 0
-const queue: Array<() => void> = []
-function pump() {
-  while (inflight < 4 && queue.length) queue.shift()?.()
+type PreviewData = { key: string; url?: string; data?: ArrayBuffer; error?: string }
+type Request = {
+  listeners: Set<(data: PreviewData) => void>
+  result?: PreviewData
+  run: () => void
 }
-function useData(file: Item, mode: string) {
-  const key = file.path + '|' + file.mtime + mode
-  const [result, set] = useState<{ key: string; url?: string; data?: ArrayBuffer; error?: string }>()
+
+// A visible tile and the pane share one thumbnail and one object URL.
+let inflight = 0
+const queue: Request[] = []
+const thumbs = new Map<string, Request>()
+function pump() {
+  while (inflight < 4 && queue.length) queue.shift()?.run()
+}
+function makeRequest(file: Item, mode: string, key: string): Request {
+  const req: Request = {
+    listeners: new Set(),
+    run: async () => {
+      inflight++
+      try {
+        const buffer = await api<ArrayBuffer>('preview', { path: file.path, mode })
+        if (!req.listeners.size) return
+        const data = buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer).buffer
+        if (mode.startsWith('text') || mode.startsWith('pdf')) req.result = { key, data }
+        else {
+          const signature = new Uint8Array(data)[0]
+          const type =
+            file.ext === 'svg'
+              ? 'image/svg+xml'
+              : signature === 137
+                ? 'image/png'
+                : signature === 71
+                  ? 'image/gif'
+                  : signature === 82
+                    ? 'image/webp'
+                    : signature === 66
+                      ? 'image/bmp'
+                      : signature === 0 && file.ext === 'avif'
+                        ? 'image/avif'
+                        : signature === 0
+                          ? 'image/x-icon'
+                          : 'image/jpeg'
+          req.result = { key, url: URL.createObjectURL(new Blob([data], { type })) }
+        }
+      } catch (error) {
+        req.result = { key, error: String(error) }
+      } finally {
+        if (req.result) for (const update of req.listeners) update(req.result)
+        inflight--
+        pump()
+      }
+    },
+  }
+  return req
+}
+function useData(file: Item, mode: string, pane = false) {
+  const key = [file.path, file.mtime, file.bytes, mode].join('|')
+  const [result, set] = useState<PreviewData>()
   useEffect(() => {
     if (!mode) return
-    let alive = true,
-      url = ''
-    const start = () => {
-      if (!alive) return
-      inflight++
-      api<ArrayBuffer>('preview', { path: file.path, mode })
-        .then((buffer) => {
-          if (!alive) return
-          const data = buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer).buffer
-          if (mode === 'text' || mode === 'pdf') set({ key, data })
-          else {
-            const signature = new Uint8Array(data)[0]
-            const type =
-              file.ext === 'svg'
-                ? 'image/svg+xml'
-                : signature === 137
-                  ? 'image/png'
-                  : signature === 71
-                    ? 'image/gif'
-                    : signature === 82
-                      ? 'image/webp'
-                      : signature === 66
-                        ? 'image/bmp'
-                        : signature === 0 && file.ext === 'avif'
-                          ? 'image/avif'
-                          : signature === 0
-                            ? 'image/x-icon'
-                            : 'image/jpeg'
-            url = URL.createObjectURL(new Blob([data], { type }))
-            set({ key, url })
-          }
-        })
-        .catch((error) => {
-          if (alive) set({ key, error: String(error) })
-        })
-        .finally(() => {
-          inflight--
-          pump()
-        })
+    const existing = thumbs.get(key)
+    const req = existing || makeRequest(file, mode, key)
+    req.listeners.add(set)
+    if (!existing) {
+      if (mode === 'thumb') thumbs.set(key, req)
+      if (mode === 'thumb' && !pane) queue.push(req)
+      else queue.unshift(req)
+    } else if (req.result) set(req.result)
+    else if (pane) {
+      const i = queue.indexOf(req)
+      if (i > 0) {
+        queue.splice(i, 1)
+        queue.unshift(req)
+      }
     }
-    if (mode === 'thumb') queue.push(start)
-    else queue.unshift(start)
     pump()
     return () => {
-      alive = false
-      if (url) URL.revokeObjectURL(url)
+      req.listeners.delete(set)
+      if (req.listeners.size) return
+      thumbs.delete(key)
+      const i = queue.indexOf(req)
+      if (i >= 0) queue.splice(i, 1)
+      if (req.result?.url) URL.revokeObjectURL(req.result.url)
     }
-  }, [key])
+  }, [key, pane])
   return result?.key === key ? result : undefined
 }
 export function Thumb({
@@ -107,98 +133,264 @@ export function Thumb({
     </>
   )
 }
-export function Detail({
+export function PreviewPane({
   file,
   open,
   close,
   notify,
+  suspended,
 }: {
-  file: Item
+  file?: Item
   open: () => void
   close: () => void
   notify: Notify
+  suspended: boolean
 }) {
+  const [resolution, measure] = useState('')
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (!file || suspended) return
+    let active = true
+    // Don't start a PDF worker or probe every image during a key repeat.
+    const timer = window.setTimeout(() => {
+      setReady(true)
+      if (file.kind === 'image' && file.ext !== 'svg') {
+        api<[number, number]>('dimensions', { path: file.path })
+          .then(([w, h]) => {
+            if (active) measure(w + ' × ' + h)
+          })
+          .catch(() => {})
+      }
+    }, 85)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [file, suspended])
+  const folder = file?.kind === 'folder'
   return (
-    <aside className="detail">
-      <div className="row">
-        <b>详细信息</b>
-        <span className="space" />
-        <button className="icon" onClick={close}>
+    <aside className="previewPane" aria-label="预览侧栏">
+      <div className="row paneHeader">
+        <b className="space ellipsis" title={file?.name}>
+          {file?.name || '文件预览'}
+        </b>
+        {file && !folder && (
+          <button className="icon" onClick={open} title="全屏查看 · 空格">
+            <Maximize />
+          </button>
+        )}
+        <button className="icon" onClick={close} title="关闭侧栏">
           <X />
         </button>
       </div>
-      <button className="detailPic" onClick={open} key={file.path}>
-        <Thumb file={file} mode="hover" />
-      </button>
-      <h3>{file.name}</h3>
-      <dl>
-        <dt>类型</dt>
-        <dd>
-          {file.ext.toUpperCase()} {kinds[file.kind][0]}
-        </dd>
-        {file.kind !== 'folder' && (
-          <>
-            <dt>大小</dt>
-            <dd>{format(file.bytes)}</dd>
-          </>
-        )}
-        <dt>修改时间</dt>
-        <dd>{date(file.mtime)}</dd>
-        <dt>完整路径</dt>
-        <dd className="select">{file.path}</dd>
-      </dl>
-      <button className="outline" onClick={() => copy(file.path, notify)}>
-        <Copy />
-        复制路径
-      </button>
-      <button className="outline" onClick={() => launch(file.path, true, notify)}>
-        <FolderOpen />
-        在资源管理器中显示
-      </button>
+      {!file ? (
+        <div className="paneEmpty">
+          <FileWarning size={34} />
+          选择文件以预览
+        </div>
+      ) : (
+        <>
+          <div className="paneStage">
+            {!suspended && (
+              <Suspense fallback={<LoaderCircle className="spin" />}>
+                {ready || file.kind === 'image' || file.kind === 'video' || folder ? (
+                  <Content file={file} pane measure={measure} />
+                ) : (
+                  <LoaderCircle className="spin" />
+                )}
+              </Suspense>
+            )}
+          </div>
+          <dl>
+            <dt>类型</dt>
+            <dd>
+              {file.ext.toUpperCase()} {kinds[file.kind][0]}
+            </dd>
+            {!folder && (
+              <>
+                <dt>大小</dt>
+                <dd>{format(file.bytes)}</dd>
+              </>
+            )}
+            {resolution && (
+              <>
+                <dt>分辨率</dt>
+                <dd>{resolution}</dd>
+              </>
+            )}
+            <dt>修改时间</dt>
+            <dd>{date(file.mtime)}</dd>
+            <dt>完整路径</dt>
+            <dd className="select panePath" title={file.path}>
+              {file.path}
+            </dd>
+          </dl>
+          <div className="paneActions row">
+            <button
+              className="outline"
+              onClick={() => launch(file.path, false, notify)}
+              title="使用系统程序打开"
+            >
+              <ArrowUpRight />
+              系统打开
+            </button>
+            <button className="icon" onClick={() => copy(file.path, notify)} title="复制路径">
+              <Copy />
+            </button>
+            <button
+              className="icon"
+              onClick={() => launch(file.path, true, notify)}
+              title="在资源管理器中定位"
+            >
+              <FolderOpen />
+            </button>
+          </div>
+        </>
+      )}
     </aside>
   )
 }
-function Player({ file }: { file: Item }) {
+type Measure = (value: string) => void
+function Player({ file, pane, measure }: { file: Item; pane: boolean; measure?: Measure }) {
+  const video = file.kind === 'video'
+  const [playing, start] = useState(!pane)
   const [url, set] = useState(''),
     [error, fail] = useState(false)
+  const cover = useData(file, pane && video && !playing ? 'thumb' : '', pane)
+  const [coverError, hideCover] = useState(false)
   useEffect(() => {
+    if (video && !playing) return
+    let active = true
     api<string>('stream', { path: file.path })
-      .then((p) => set(convertFileSrc(p)))
-      .catch(() => fail(true))
-  }, [file.path])
+      .then((p) => {
+        if (active) set(convertFileSrc(p))
+      })
+      .catch(() => {
+        if (active) fail(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [file.path, video, playing])
+  const player = useRef<HTMLMediaElement | null>(null)
+  useEffect(() => {
+    const media = player.current
+    return () => {
+      if (!media) return
+      media.pause()
+      media.removeAttribute('src')
+      media.load()
+    }
+  }, [url, error])
   if (error)
     return (
       <div className="absent">
-        <div className="poster">
-          <Thumb file={file} mode="hover" />
-        </div>
+        {video && !pane && (
+          <div className="poster">
+            <Thumb file={file} mode="hover" />
+          </div>
+        )}
         当前系统不支持此编码，可用默认程序打开
       </div>
     )
+  if (video && !playing)
+    return (
+      <button className="panePoster" title="在侧栏播放视频" onClick={() => start(true)}>
+        {cover?.url && !coverError ? (
+          <img src={cover.url} alt="" onError={() => hideCover(true)} />
+        ) : (
+          <Icon file={file} size={72} />
+        )}
+        <span>
+          <Play size={19} fill="currentColor" />
+          播放
+        </span>
+      </button>
+    )
   if (!url) return <LoaderCircle className="spin" />
-  return file.kind === 'video' ? (
-    <video controls autoPlay src={url} onError={() => fail(true)} />
-  ) : (
-    <audio autoPlay controls src={url} onError={() => fail(true)} />
+  if (video)
+    return (
+      <video
+        ref={(el) => {
+          player.current = el
+        }}
+        controls
+        autoPlay={playing}
+        playsInline
+        src={url}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget
+          if (v.videoWidth) measure?.(v.videoWidth + ' × ' + v.videoHeight)
+        }}
+        onError={() => fail(true)}
+      />
+    )
+  return (
+    <div className="audioPlayer">
+      {pane && (
+        <>
+          <Icon file={file} size={62} />
+          <b>{file.name}</b>
+        </>
+      )}
+      <audio
+        ref={(el) => {
+          player.current = el
+        }}
+        controls
+        autoPlay={!pane}
+        preload={pane ? 'none' : 'metadata'}
+        src={url}
+        onError={() => fail(true)}
+      />
+    </div>
   )
 }
-function Content({ file, zoom, angle }: { file: Item; zoom: number; angle: number }) {
+function Content({
+  file,
+  zoom = 1,
+  angle = 0,
+  pane = false,
+  measure,
+}: {
+  file: Item
+  zoom?: number
+  angle?: number
+  pane?: boolean
+  measure?: Measure
+}) {
   const text =
     file.kind === 'code' ||
     ['txt', 'md', 'markdown', 'csv', 'log', 'tsv', 'srt', 'ass', 'conf'].includes(file.ext)
-  const mode = text ? 'text' : file.ext === 'pdf' ? 'pdf' : file.kind === 'image' ? 'full' : ''
-  const data = useData(file, mode)
+  const mode = text
+    ? pane
+      ? 'text-pane'
+      : 'text'
+    : file.ext === 'pdf'
+      ? pane
+        ? 'pdf-pane'
+        : 'pdf'
+      : file.kind === 'image'
+        ? pane
+          ? 'thumb'
+          : 'full'
+        : ''
+  const data = useData(file, mode, pane)
   const [bad, fail] = useState(false)
   const pan = useRef<{ x: number; y: number; l: number; t: number } | null>(null)
-  if (['video', 'audio'].includes(file.kind)) return <Player file={file} />
+  if (['video', 'audio'].includes(file.kind)) return <Player file={file} pane={pane} measure={measure} />
+  if (file.kind === 'folder') return <Icon file={file} size={80} />
   if (!mode || data?.error || bad)
     return (
       <div className="absent">
-        <FileWarning size={50} />
+        <Icon file={file} size={54} />
+        <b>{file.ext.toUpperCase() || '文件'}</b>
         {data?.error || '此文件暂不支持直接预览'}
       </div>
     )
   if (!data) return <LoaderCircle className="spin" />
+  if (mode === 'thumb')
+    return <img alt={file.name} draggable={false} src={data.url} onError={() => fail(true)} />
   if (mode === 'full')
     return (
       <div
@@ -229,13 +421,13 @@ function Content({ file, zoom, angle }: { file: Item; zoom: number; angle: numbe
         </div>
       </div>
     )
-  if (mode === 'pdf') return <Pdf data={data.data!} />
+  if (file.ext === 'pdf') return <Pdf data={data.data!} pane={pane} />
   const raw = new Uint8Array(data.data!)
   let str = new TextDecoder(raw[0] === 255 && raw[1] === 254 ? 'utf-16le' : 'utf-8').decode(raw)
   if (str.includes('�')) str = new TextDecoder('gb18030').decode(raw)
   return (
     <article className="paper select">
-      {file.bytes > raw.length && <p>仅预览前 512 KB</p>}
+      {file.bytes > raw.length && <p>仅预览前 {format(raw.length)}</p>}
       {['md', 'markdown'].includes(file.ext) ? <Markdown text={str} /> : <pre>{str}</pre>}
     </article>
   )

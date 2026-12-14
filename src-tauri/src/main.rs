@@ -146,6 +146,35 @@ async fn pick(window: tauri::Window) -> Option<String> {
         .await
         .map(|v| path_string(v.path()))
 }
+// Ask Windows for an application instead of executing an unrecognized file.
+fn open_with(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct OpenAsInfo {
+        file: *const u16,
+        class: *const u16,
+        flags: u32,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHOpenWithDialog(parent: isize, info: *const OpenAsInfo) -> i32;
+    }
+    let name = path
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let info = OpenAsInfo {
+        file: name.as_ptr(),
+        class: std::ptr::null(),
+        flags: 4,
+    }; // OAIF_EXEC
+    let hr = unsafe { SHOpenWithDialog(0, &info) };
+    if hr < 0 && hr as u32 != 0x800704c7 {
+        bail!("无法打开系统的“打开方式”窗口")
+    }
+    Ok(())
+}
 #[tauri::command]
 async fn launch(path: String, reveal: bool) -> Reply<()> {
     work(move || {
@@ -160,7 +189,7 @@ async fn launch(path: String, reveal: bool) -> Reply<()> {
                 "image" | "video" | "audio" | "doc"
             )
         {
-            bail!("请在资源管理器中确认后打开该类型文件")
+            return open_with(&p);
         } else {
             cmd.arg(p);
         }
@@ -319,6 +348,7 @@ fn main() {
             scan_folder,
             forget,
             media::preview,
+            media::dimensions,
             media::stream,
             media::storage
         ])

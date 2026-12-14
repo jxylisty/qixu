@@ -37,7 +37,7 @@ import {
   type Notify,
   type Item,
 } from './core'
-import { Detail, Thumb, Viewer } from './preview'
+import { PreviewPane, Thumb, Viewer } from './preview'
 
 type Chunk = { path: string; count: number; counts: Record<string, number>; items: Item[]; errors: number }
 type Props = {
@@ -69,7 +69,7 @@ export default function Browser(p: Props) {
   const [mode, view] = usePref<keyof typeof modes>('view', 'grid')
   const [sort, setSort] = usePref('sort', 'name'),
     [desc, setDesc] = usePref('desc', false)
-  const [detail, setDetail] = usePref('detail', false),
+  const [pane, setPane] = usePref('previewPane', true),
     [width, setWidth] = usePref('width', 185)
   const [revision, refresh] = useState(0)
   const [naming, rename] = useState<Item | 'new' | null>(null),
@@ -215,6 +215,7 @@ export default function Browser(p: Props) {
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || document.querySelector('.shade')) return
+      if (e.target instanceof HTMLMediaElement && e.key !== 'Escape') return
       if (e.key === 'Escape') {
         menu(null)
         if (!file) preview(false)
@@ -376,11 +377,12 @@ export default function Browser(p: Props) {
           })}
         </div>
         <button
-          title="详细信息"
-          className={'icon ' + (detail ? 'tinted' : '')}
+          title={pane ? '关闭预览侧栏' : '打开预览侧栏'}
+          aria-pressed={pane}
+          className={'icon ' + (pane ? 'tinted' : '')}
           onClick={() => {
-            setDetail(!detail)
-            if (selected < 0) focus(0)
+            leave()
+            setPane(!pane)
           }}
         >
           <PanelRight />
@@ -489,7 +491,7 @@ export default function Browser(p: Props) {
                       }}
                       onDoubleClick={() => open(f, i)}
                       onMouseEnter={(e) => {
-                        if (!p.hover || show || ctx || !['image', 'video'].includes(f.kind)) return
+                        if (pane || !p.hover || show || ctx || !['image', 'video'].includes(f.kind)) return
                         const r = e.currentTarget.getBoundingClientRect()
                         timer.current = window.setTimeout(
                           () =>
@@ -545,12 +547,13 @@ export default function Browser(p: Props) {
             )}
           </div>
         </section>
-        {detail && file && (
-          <Detail
-            key={file.path}
+        {pane && (
+          <PreviewPane
+            key={file ? file.path + '|' + file.mtime : 'empty'}
             file={file}
-            open={() => open(file, selected)}
-            close={() => setDetail(false)}
+            suspended={show}
+            open={() => file && open(file, selected)}
+            close={() => setPane(false)}
             notify={notify}
           />
         )}
@@ -580,7 +583,7 @@ export default function Browser(p: Props) {
           </>
         )}
       </footer>
-      {hover && !show && (
+      {hover && !show && !pane && (
         <div className="hover" style={{ left: hover.x, top: hover.y }}>
           <div>
             <Thumb key={hover.file.path} file={hover.file} mode="hover" />
@@ -619,9 +622,9 @@ export default function Browser(p: Props) {
               </button>
             )
           )}
-          <button onClick={() => setDetail(true)}>
+          <button onClick={() => setPane(true)}>
             <PanelRight />
-            详细信息
+            在侧栏预览
           </button>
           <hr />
           {!indexed && (

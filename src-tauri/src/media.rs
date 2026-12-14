@@ -144,12 +144,16 @@ fn load(e: &Engine, p: PathBuf, mode: &str) -> Result<Vec<u8>> {
     }
     let ext = catalog::ext(&p);
     let kind = catalog::kind(&ext);
-    if mode == "text" {
+    if matches!(mode, "text" | "text-pane") {
+        let max = if mode == "text-pane" { 64 } else { 512 };
         let mut data = Vec::new();
-        fs::File::open(p)?.take(512 * 1024).read_to_end(&mut data)?;
+        fs::File::open(p)?.take(max * 1024).read_to_end(&mut data)?;
         return Ok(data);
     }
-    if mode == "pdf" && ext == "pdf" {
+    if matches!(mode, "pdf" | "pdf-pane") && ext == "pdf" {
+        if mode == "pdf-pane" && m.len() > 32 * 1024 * 1024 {
+            bail!("PDF 超过 32 MB，请使用全屏查看或系统打开")
+        }
         if m.len() > 100 * 1024 * 1024 {
             bail!("PDF 超过 100 MB，请在系统中打开")
         }
@@ -215,6 +219,28 @@ fn load(e: &Engine, p: PathBuf, mode: &str) -> Result<Vec<u8>> {
         let _ = fs::remove_file(tmp);
     }
     Ok(data)
+}
+#[tauri::command]
+pub async fn dimensions(engine: State<'_, Shared>, path: String) -> Reply<(u32, u32)> {
+    let _permit = engine
+        .media
+        .acquire()
+        .await
+        .map_err(|err| err.to_string())?;
+    work(move || {
+        let p = local(&path)?;
+        if catalog::kind(&catalog::ext(&p)) != "image" {
+            bail!("仅支持图片")
+        }
+        // Read the header, never decode the original for the properties panel.
+        let mut decoder = ImageReader::open(p)?
+            .with_guessed_format()?
+            .into_decoder()?;
+        let (w, h) = decoder.dimensions();
+        let swap = decoder.orientation().is_ok_and(|o| o.to_exif() >= 5);
+        Ok(if swap { (h, w) } else { (w, h) })
+    })
+    .await
 }
 #[tauri::command]
 pub async fn preview(engine: State<'_, Shared>, path: String, mode: String) -> Reply<Response> {

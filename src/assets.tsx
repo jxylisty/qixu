@@ -443,7 +443,7 @@ export default function Assets(p: Props) {
               </div>
               <Toggle
                 title="悬停预览"
-                hint="鼠标停留片刻，显示更大的图片或视频画面"
+                hint="关闭预览侧栏时，鼠标悬停可放大图片或视频封面"
                 value={p.hover}
                 set={p.setHover}
               />

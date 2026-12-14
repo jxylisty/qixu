@@ -762,7 +762,6 @@ kbd {
 }
 .thumb,
 .hover > div,
-.detailPic,
 .poster {
   display: flex;
   align-items: center;
@@ -774,14 +773,13 @@ kbd {
 }
 .thumb img,
 .hover img,
-.detailPic img,
 .poster img {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 .thumb .folder-icon,
-.detailPic .folder-icon {
+.paneStage .folder-icon {
   filter: drop-shadow(0 3px 3px #86550812);
 }
 .grid,
@@ -959,37 +957,205 @@ footer {
   max-width: 520px;
   word-break: break-word;
 }
-.detail {
-  width: clamp(235px, 21vw, 315px);
-  padding: 13px 19px 24px;
+.previewPane {
+  width: clamp(320px, 28vw, 380px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 17px 16px;
   border-left: 1px solid var(--line);
-  overflow-y: auto;
+  overflow: auto;
 }
-.detailPic {
-  height: 180px;
-  width: 100%;
-  border-radius: 9px;
-  margin: 14px 0;
+.paneHeader {
+  gap: 3px;
 }
-.detail h3 {
-  overflow-wrap: anywhere;
+.paneHeader b {
+  font-size: 14px;
   user-select: text;
 }
-.detail dl {
-  margin: 18px 0;
+.paneStage,
+.paneEmpty,
+.panePoster,
+.audioPlayer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+.paneEmpty {
+  flex: 1;
+  color: var(--muted);
   font-size: 13px;
 }
-.detail dd {
-  margin: 4px 0 14px;
+.paneStage {
+  flex: 1 1 0;
+  min-height: 212px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel);
   color: var(--second);
 }
-.detail dt {
-  color: var(--muted);
-  font-size: 12px;
-}
-.detail .outline {
+.paneStage > img,
+.paneStage video,
+.panePoster,
+.panePoster img {
   width: 100%;
-  margin-top: 8px;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.panePoster {
+  position: relative;
+}
+.panePoster span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 24px;
+  padding: 10px 17px;
+  position: absolute;
+  background: #132821c9;
+  color: #fff;
+  box-shadow: 0 2px 12px #0002;
+}
+.panePoster:hover span {
+  background: var(--brand);
+}
+.audioPlayer {
+  max-width: 100%;
+}
+.paneStage .audioPlayer {
+  width: 100%;
+  padding: 8px;
+  gap: 18px;
+}
+.audioPlayer b {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.paneStage audio {
+  width: 100%;
+}
+.paneStage .absent {
+  padding: 18px;
+  font-size: 13px;
+  word-break: break-word;
+}
+.paneStage .paper,
+.paneStage .pdf {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--line);
+  border-radius: inherit;
+  text-align: left;
+}
+.paneStage .paper {
+  padding: 12px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.paneStage .paper pre {
+  font-size: 12px;
+  margin: 0;
+  tab-size: 2;
+}
+.paneStage .paper h1 {
+  font-size: 20px;
+  line-height: 1.4;
+}
+.paneStage .paper h2 {
+  font-size: 16px;
+}
+.paneStage .paper p {
+  font-size: 13px;
+}
+.pdfPage {
+  height: 100%;
+  overflow: auto;
+}
+.paneStage .pdf {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.paneStage .pdfPage {
+  flex: 1;
+  min-height: 0;
+  text-align: center;
+}
+.paneStage .pdf canvas {
+  width: 100%;
+  display: block;
+}
+.paneStage .pdf .row {
+  position: static;
+  transform: none;
+  color: var(--second);
+  justify-content: center;
+  font-size: 12px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.paneStage .pdf button {
+  width: 32px;
+  height: 34px;
+}
+.paneStage .pdf button:enabled:hover {
+  color: var(--accent);
+}
+.previewPane dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 8px;
+  font-size: 12px;
+  margin: 3px 0;
+}
+.previewPane dt {
+  color: var(--muted);
+}
+.previewPane dd {
+  margin: 0;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.panePath {
+  max-height: 4.65em;
+  overflow: auto;
+}
+.paneActions {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.paneActions .outline {
+  flex: 1;
+}
+@media (max-width: 1100px) {
+  .previewPane {
+    width: clamp(260px, 29vw, 310px);
+    padding: 10px 12px;
+    gap: 8px;
+  }
+}
+@media (max-height: 700px) {
+  .previewPane {
+    padding-block: 8px;
+    gap: 6px;
+  }
+  .previewPane dl {
+    row-gap: 4px;
+  }
+  .paneActions {
+    padding-top: 7px;
+  }
+  .paneStage {
+    min-height: 175px;
+  }
 }
 .hover {
   position: fixed;
