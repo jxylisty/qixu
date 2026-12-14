@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   GalleryHorizontal,
   Check,
@@ -13,13 +13,13 @@ import {
   SearchX,
   Copy,
   ArrowUpRight,
-  LoaderCircle,
   ScanSearch,
   Eye,
   FolderSearch,
   Image as ImageIcon,
 } from 'lucide-react'
 import { FolderPlus, Pencil } from 'lucide-react'
+import { StatusIcon } from './icons'
 import {
   api,
   Dialog,
@@ -273,6 +273,7 @@ export default function Browser(p: Props) {
   function typeButton(k: string) {
     return (
       <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => p.setFilter(k)}>
+        {k && <i className="kindDot" style={{ background: kinds[k][2] }} />}
         {k ? kinds[k][0] : '全部'}
         {k && counts[k] != null && <small>{count(counts[k])}</small>}
       </button>
@@ -423,7 +424,7 @@ export default function Browser(p: Props) {
               </div>
             ) : !first ? (
               <div className="empty">
-                <LoaderCircle className="spin" />
+                <StatusIcon kind="loading" size={28} />
                 读取中…
               </div>
             ) : !total ? (
@@ -526,7 +527,14 @@ export default function Browser(p: Props) {
                       </div>
                       {list ? (
                         <>
-                          <span>{f.ext.toUpperCase() || kinds[f.kind][0]}</span>
+                          <span className="extCell">
+                            <span
+                              className="extBadge"
+                              style={{ '--ext-color': kinds[f.kind]?.[2] } as CSSProperties}
+                            >
+                              {f.ext.toUpperCase() || kinds[f.kind][0]}
+                            </span>
+                          </span>
                           <span>{f.kind === 'folder' && !indexed ? '—' : format(f.bytes)}</span>
                           <span>{date(f.mtime)}</span>
                         </>

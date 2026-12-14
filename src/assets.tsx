@@ -18,9 +18,6 @@ import {
   FolderSearch,
   FolderGit2,
   Trash2,
-  CheckCircle2,
-  AlertCircle,
-  Search,
   RefreshCw,
   ShieldCheck,
   Lightbulb,
@@ -28,6 +25,7 @@ import {
   FileClock,
   ChartPie,
 } from 'lucide-react'
+import { FileTypeIcon, StatusIcon, panelTones } from './icons'
 import {
   active,
   api,
@@ -89,10 +87,12 @@ const phases: Record<string, string> = {
 }
 export function Status({ s }: { s: Progress }) {
   const busy = active(s)
+  const state = busy ? 'running' : s.phase === 'done' ? 'done' : s.phase === 'error' ? 'failed' : 'warn'
+  const iconKind = busy ? 'loading' : s.phase === 'done' ? 'success' : s.phase === 'error' ? 'error' : 'warning'
   return (
-    <div className={'status ' + (s.phase === 'error' ? 'failed' : '')}>
+    <div className={'status ' + state}>
       <div className="row">
-        {busy ? <LoaderCircle className="spin" /> : s.phase === 'done' ? <CheckCircle2 /> : <AlertCircle />}
+        <StatusIcon kind={iconKind} size={18} />
         <b>{phases[s.phase]}</b>
         <span className="ellipsis" title={s.root}>
           {s.root}
@@ -137,16 +137,19 @@ export function Status({ s }: { s: Progress }) {
 }
 function Disk({ drive: d, go }: { drive: Drive; go: (p: string) => void }) {
   const pct = 100 * (1 - d.free / d.total)
+  const level = pct > 92 ? 'danger' : pct > 80 ? 'warn' : ''
   return (
     <button className="disk" onClick={() => go(d.path)}>
       <div className="row">
-        <HardDrive />
+        <span className="diskIcon">
+          <HardDrive />
+        </span>
         <b>本地磁盘 ({d.path.slice(0, 2)})</b>
         <span className="space" />
         <ChevronRight />
       </div>
       <div className="progress">
-        <i style={{ width: pct + '%', background: pct > 90 ? '#d68a52' : undefined }} />
+        <i className={level} style={{ width: pct + '%' }} />
       </div>
       <small>
         可用 {format(d.free)}，共 {format(d.total)}
@@ -256,15 +259,21 @@ function ReportList({
       </div>
       <div className="resultScroll" key={page}>
         {error ? (
-          <p>{error}</p>
+          <div className="errorBanner row">
+            <StatusIcon kind="error" size={16} />
+            <span>{error}</span>
+          </div>
         ) : !result ? (
-          <LoaderCircle className="spin" />
+          <div className="resultLoading row">
+            <StatusIcon kind="loading" size={22} />
+            <span>正在加载…</span>
+          </div>
         ) : !items.length ? (
           <p>当前范围没有对应记录。</p>
         ) : (
           items.map((f, i) => (
             <div className="result row" key={f.path}>
-              <Icon file={f} size={24} />
+              <Icon file={f} size={26} />
               <div className="space">
                 <button className="plain ellipsis" onClick={() => open(f, i)} title={f.path}>
                   {f.name}
@@ -373,7 +382,7 @@ export default function Assets(p: Props) {
         </h3>
         {roots.map((r) => (
           <div className="setting row" key={r.path}>
-            <Folder />
+            <FileTypeIcon file={{ kind: 'folder', ext: '' }} size={22} />
             <div className="space">
               <button className="plain ellipsis" title={r.path} onClick={() => go(r.path)}>
                 {r.path}
@@ -496,10 +505,13 @@ export default function Assets(p: Props) {
               </div>
               <div className="setting">
                 <b>视频缩略图</b>
-                <p>
-                  {system.ffmpeg
-                    ? '已检测到 FFmpeg，可提取视频画面'
-                    : '未找到 FFmpeg，可将 ffmpeg.exe 放到程序旁或加入 PATH 后重启'}
+                <p className="row inlineStatus">
+                  <StatusIcon kind={system.ffmpeg ? 'success' : 'warning'} size={15} />
+                  <span>
+                    {system.ffmpeg
+                      ? '已检测到 FFmpeg，可提取视频画面'
+                      : '未找到 FFmpeg，可将 ffmpeg.exe 放到程序旁或加入 PATH 后重启'}
+                  </span>
                 </p>
               </div>
             </div>
@@ -568,7 +580,10 @@ export default function Assets(p: Props) {
               s && (
                 <>
                   {roots.some((r) => (!root || root === r.path) && !r.complete) && (
-                    <p className="warning">有目录尚未完成扫描，以下统计可能不完整。</p>
+                    <div className="warning row">
+                      <StatusIcon kind="warning" size={16} />
+                      <span>有目录尚未完成扫描，以下统计可能不完整。</span>
+                    </div>
                   )}
                   {page === 'advice' ? (
                     <>
@@ -583,13 +598,14 @@ export default function Assets(p: Props) {
                       </div>
                       {localRules.analyze(s).map((a) => {
                         const Glyph = panels[a.section]?.[1] || kinds[a.section]?.[1] || Lightbulb
+                        const tone = panelTones[a.section] || 'brand'
                         return (
                           <button
                             className="advice row"
                             key={a.section}
                             onClick={() => setDialog(a.section)}
                           >
-                            <span className="badge">
+                            <span className={'badge tone-' + tone}>
                               <Glyph />
                             </span>
                             <div className="space">
@@ -660,9 +676,12 @@ export default function Assets(p: Props) {
                           <h3>扫描发现</h3>
                           {(['dups', 'similar', 'empty', 'old', 'projects'] as const).map((k) => {
                             const [label, Glyph] = panels[k]
+                            const tone = panelTones[k] || 'slate'
                             return (
                               <button key={k} className="finding" onClick={() => setDialog(k)}>
-                                <Glyph />
+                                <span className={'toneBadge tone-' + tone}>
+                                  <Glyph />
+                                </span>
                                 {label}
                                 <span className="space" />
                                 <b>

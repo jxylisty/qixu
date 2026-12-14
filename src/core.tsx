@@ -10,10 +10,6 @@ import {
   FileArchive,
   Package,
   Folder,
-  FileSpreadsheet,
-  FileType,
-  Presentation,
-  FileJson,
   HardDrive,
   Monitor,
   House,
@@ -22,6 +18,7 @@ import {
   X,
   ChevronDown,
 } from 'lucide-react'
+import { FileTypeIcon } from './icons'
 
 export const api = invoke
 export type Item = {
@@ -67,15 +64,15 @@ export type Progress = {
 export type Options = { duplicates: boolean; images: boolean; skip: string }
 export const active = (p?: Progress) => ['walk', 'hash', 'images'].includes(p?.phase || '')
 export const kinds: Record<string, [string, typeof File, string]> = {
-  folder: ['文件夹', Folder, '#dda146'],
-  image: ['图片', Image, '#378878'],
-  video: ['视频', Film, '#8370c5'],
-  doc: ['文档', FileText, '#5487d3'],
-  audio: ['音频', Music2, '#d4728c'],
-  code: ['代码', FileCode2, '#40a4b3'],
-  archive: ['压缩包', FileArchive, '#daa04e'],
-  app: ['安装包与程序', Package, '#76839c'],
-  other: ['其他', File, '#96a5a0'],
+  folder: ['文件夹', Folder, '#d98a1f'],
+  image: ['图片', Image, '#0f8a6e'],
+  video: ['视频', Film, '#624ce0'],
+  doc: ['文档', FileText, '#2563be'],
+  audio: ['音频', Music2, '#ce3d6b'],
+  code: ['代码', FileCode2, '#0e7c94'],
+  archive: ['压缩包', FileArchive, '#a66d1a'],
+  app: ['安装包与程序', Package, '#4b5e80'],
+  other: ['其他', File, '#607073'],
 }
 export const known: Record<string, typeof File> = {
   主目录: House,
@@ -143,31 +140,7 @@ export function useDelay<T>(value: T, time: number) {
   return delayed
 }
 export function Icon({ file, size = 40 }: { file: Item; size?: number }) {
-  if (file.kind === 'folder')
-    return (
-      <svg className="folder-icon" width={size * 1.2} height={size} viewBox="0 0 108 90" aria-hidden>
-        <path
-          fill="#e6a044"
-          d="M3 16Q3 7 12 7H40Q45 7 49 12L56 19H96Q105 19 105 28V73Q105 82 96 82H12Q3 82 3 73Z"
-        />
-        <rect x="11" y="24" width="86" height="42" rx="4" fill="#fff3d2" />
-        <path fill="#f9c563" d="M2 35Q2 29 9 29H99Q106 29 106 35L102 75Q101 83 94 83H14Q7 83 6 75Z" />
-        <path fill="#ffda86" d="M2 35Q2 29 9 29H99Q106 29 106 35Z" />
-      </svg>
-    )
-  const [, Glyph, color] = kinds[file.kind] || kinds.other
-  const Special =
-    (
-      {
-        pdf: FileType,
-        xlsx: FileSpreadsheet,
-        xls: FileSpreadsheet,
-        ppt: Presentation,
-        pptx: Presentation,
-        json: FileJson,
-      } as Record<string, typeof File>
-    )[file.ext] || Glyph
-  return <Special style={{ color: file.ext === 'pdf' ? '#d86555' : color }} size={size} strokeWidth={1.5} />
+  return <FileTypeIcon file={file} size={size} />
 }
 export function Menu({
   label,

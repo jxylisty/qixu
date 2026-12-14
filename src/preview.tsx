@@ -9,13 +9,13 @@ import {
   RotateCw,
   FolderOpen,
   Maximize,
-  FileWarning,
   ArrowUpRight,
   Play,
   LoaderCircle,
   Copy,
 } from 'lucide-react'
 import { api, Icon, type Item, format, date, launch, type Notify, kinds, copy } from './core'
+import { EmptyPreviewIcon } from './icons'
 const Pdf = lazy(() => import('./pdf'))
 const Markdown = lazy(() => import('./markdown'))
 
@@ -123,7 +123,7 @@ export function Thumb({
       {data?.url && !bad ? (
         <img draggable={false} src={data.url} alt="" onError={() => fail(true)} />
       ) : (
-        <Icon file={file} size={small ? 23 : mode === 'hover' ? 84 : 61} />
+        <Icon file={file} size={small ? 26 : mode === 'hover' ? 84 : 56} />
       )}
       {file.kind === 'video' && !small && (
         <span className="play">
@@ -185,8 +185,9 @@ export function PreviewPane({
       </div>
       {!file ? (
         <div className="paneEmpty">
-          <FileWarning size={34} />
-          选择文件以预览
+          <EmptyPreviewIcon />
+          <b>选择文件以预览</b>
+          <small>支持图片、视频、音频、PDF 与代码文本</small>
         </div>
       ) : (
         <>
@@ -203,8 +204,12 @@ export function PreviewPane({
           </div>
           <dl>
             <dt>类型</dt>
-            <dd>
-              {file.ext.toUpperCase()} {kinds[file.kind][0]}
+            <dd className="row">
+              <i className="kindDot" style={{ background: kinds[file.kind][2] }} />
+              <span>
+                {file.ext ? file.ext.toUpperCase() + ' · ' : ''}
+                {kinds[file.kind][0]}
+              </span>
             </dd>
             {!folder && (
               <>

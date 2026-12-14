@@ -1,5 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-<rect x="2" y="2" width="124" height="124" rx="34" fill="#106654"/>
-<path d="M31 35a6 6 0 0 1 6-6h47a17 17 0 0 1 17 17v26l-16-9V49a5 5 0 0 0-5-5H46v28a12 12 0 0 0 12 12h11l16 15H56a25 25 0 0 1-25-25z" fill="#fff"/>
-<path d="M57 56c28 0 47 14 47 45-13-2-25-8-33-17S59 67 57 56z" fill="#b4edb0"/>
+  <defs>
+    <linearGradient id="qixu-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#147963"/>
+      <stop offset="100%" stop-color="#0b5848"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="34" fill="url(#qixu-bg)" stroke="#ffffff24" stroke-width="2"/>
+  <path d="M31 35a6 6 0 0 1 6-6h47a17 17 0 0 1 17 17v26l-16-9V49a5 5 0 0 0-5-5H46v28a12 12 0 0 0 12 12h11l16 15H56a25 25 0 0 1-25-25z" fill="#fff"/>
+  <path d="M57 56c28 0 47 14 47 45-13-2-25-8-33-17S59 67 57 56z" fill="#b4edb0"/>
 </svg>

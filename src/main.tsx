@@ -22,13 +22,10 @@ import {
   Check,
   ChevronDown,
   PanelLeft,
-  FolderPlus,
-  SlidersHorizontal,
 } from 'lucide-react'
 import {
   api,
   active,
-  known,
   usePref,
   leaf,
   parent,
@@ -40,6 +37,7 @@ import {
   type Progress,
   type Options,
 } from './core'
+import { FileTypeIcon, QuickAccessIcon, StatusIcon } from './icons'
 import Assets, { type Page } from './assets'
 import Browser from './browser'
 import './style.css'
@@ -225,14 +223,14 @@ function App() {
     return () => window.removeEventListener('keydown', key)
   })
   const parts = path.split('\\').filter(Boolean)
-  const link = (p: string, Glyph: typeof Folder, title: string, extra?: React.ReactNode) => (
+  const link = (p: string, icon: React.ReactNode, title: string, extra?: React.ReactNode) => (
     <button
       key={p}
       title={p}
       className={page === 'files' && !indexed && path === p ? 'here' : ''}
       onClick={() => go(p)}
     >
-      <Glyph />
+      {icon}
       <span className="ellipsis">{title}</span>
       {extra}
     </button>
@@ -260,7 +258,7 @@ function App() {
             >
               <Glyph />
               <span>{title}</span>
-              {key === 'scan' && busy && <LoaderCircle className="spin" />}
+              {key === 'scan' && busy && <StatusIcon kind="loading" size={16} />}
             </button>
           ))}
         </nav>
@@ -271,7 +269,7 @@ function App() {
               {pins.map((x) =>
                 link(
                   x,
-                  Star,
+                  <Star className="pinIcon" fill="currentColor" />,
                   name(x),
                   <span
                     className="unpin"
@@ -288,23 +286,25 @@ function App() {
             </>
           )}
           <h4>快速访问</h4>
-          {system.quick.map((x) => link(x.path, known[x.name] || Folder, x.name))}
+          {system.quick.map((x) => link(x.path, <QuickAccessIcon name={x.name} />, x.name))}
           <h4>此电脑</h4>
-          {system.drives.map((d) =>
-            link(
+          {system.drives.map((d) => {
+            const pct = (1 - d.free / d.total) * 100
+            const level = pct > 92 ? 'danger' : pct > 80 ? 'warn' : ''
+            return link(
               d.path,
-              HardDrive,
+              <HardDrive className="driveIcon" />,
               name(d.path),
               <span className="meter" title={'可用 ' + format(d.free)}>
-                <i style={{ width: (1 - d.free / d.total) * 100 + '%' }} />
+                <i className={level} style={{ width: pct + '%' }} />
               </span>,
-            ),
-          )}
+            )
+          })}
         </div>
         <div className="bottom">
           {busy && (
             <button title="查看扫描进度" onClick={() => goto('scan')}>
-              <LoaderCircle className="spin" />
+              <StatusIcon kind="loading" size={16} />
               <span>已发现 {status?.files.toLocaleString()} 个文件</span>
             </button>
           )}
@@ -517,7 +517,7 @@ function App() {
       {target && (
         <Dialog title="扫描文件夹" close={() => ask('')}>
           <div className="target row">
-            <Folder />
+            <FileTypeIcon file={{ kind: 'folder', ext: '' }} size={22} />
             <div className="select">{target}</div>
           </div>
           <p>索引此目录和子目录，文件内容仅在本机处理。可随时停止，重新扫描会复用未变更的记录。</p>
