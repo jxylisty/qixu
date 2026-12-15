@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { listen } from '@tauri-apps/api/event'
 import {
   FolderOpen,
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
   Check,
   ChevronDown,
   PanelLeft,
+  Plus,
 } from 'lucide-react'
 import {
   api,
@@ -36,11 +38,24 @@ import {
   type System,
   type Progress,
   type Options,
+  type ClipboardState,
+  type DragPayload,
+  type OpProgress,
+  type ConflictItem,
 } from './core'
 import { FileTypeIcon, QuickAccessIcon, StatusIcon } from './icons'
 import Assets, { type Page } from './assets'
 import Browser from './browser'
 import './style.css'
+
+type TabItem = {
+  id: string
+  trail: string[]
+  cursor: number
+  term: string
+  indexed: boolean
+  filter: string
+}
 
 const nav: [Page, string, typeof Folder][] = [
   ['home', '概览', LayoutDashboard],
@@ -49,17 +64,37 @@ const nav: [Page, string, typeof Folder][] = [
   ['advice', '智能整理', Sparkles],
 ]
 const win = getCurrentWindow()
+let tabSeq = 1
+function makeTab(initialPath?: string): TabItem {
+  return {
+    id: 'tab-' + tabSeq++,
+    trail: initialPath ? [clean(initialPath)] : [],
+    cursor: 0,
+    term: '',
+    indexed: false,
+    filter: '',
+  }
+}
+
 function App() {
   const [system, store] = useState<System>({ quick: [], drives: [], ffmpeg: false })
   const [page, goto] = useState<Page>('files'),
-    [trail, setTrail] = useState<string[]>([]),
-    [cursor, move] = useState(0)
-  const [term, search] = useState(''),
-    [indexed, index] = useState(false),
-    [editing, edit] = useState(false),
-    [filter, setFilter] = useState('')
+    [settingsTab, setSettingsTab] = useState<'general' | 'integration'>('general'),
+    [integrationTick, bumpIntegration] = useState(0)
+  const [tabs, setTabs] = useState<TabItem[]>(() => [makeTab()]),
+    [activeTabId, setActiveTabId] = useState<string>('tab-1')
+  const [editing, edit] = useState(false)
   const [status, progress] = useState<Progress>(),
     [version, update] = useState(0)
+  const [opProg, setOpProg] = useState<OpProgress>()
+  const [clipboard, setClipboard] = useState<ClipboardState | null>(null)
+  const [drag, setDrag] = useState<DragPayload | null>(null)
+  const [dropConflicts, setDropConflicts] = useState<{
+    sources: string[]
+    destDir: string
+    kind: 'copy' | 'move'
+    conflicts: ConflictItem[]
+  } | null>(null)
   const [message, say] = useState(''),
     [fatal, die] = useState('')
   const [pins, setPins] = usePref<string[]>('pins', []),
@@ -74,43 +109,112 @@ function App() {
   const [collapsed, collapse] = usePref('collapsed', false),
     [target, ask] = useState('')
   const input = useRef<HTMLInputElement>(null),
-    timer = useRef(0)
+    timer = useRef(0),
+    defaultRootRef = useRef('')
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0]
+  const trail = activeTab.trail,
+    cursor = activeTab.cursor,
+    term = activeTab.term,
+    indexed = activeTab.indexed,
+    filter = activeTab.filter
   const path = trail[cursor] || ''
+
   const name = (p: string) =>
     system.quick.find((x) => x.path === p)?.name ||
     (p.length === 3 ? '本地磁盘 (' + p.slice(0, 2) + ')' : leaf(p))
+
   const notify = (s: string) => {
     say(s)
     clearTimeout(timer.current)
     timer.current = window.setTimeout(() => say(''), 3300)
   }
+
+  function updateTab(id: string, fn: (t: TabItem) => TabItem) {
+    setTabs((prev) => prev.map((t) => (t.id === id ? fn(t) : t)))
+  }
+
   function reset() {
     edit(false)
-    search('')
-    index(false)
-    setFilter('')
+    updateTab(activeTab.id, (t) => ({ ...t, term: '', indexed: false, filter: '' }))
   }
+
   function go(raw: string) {
-    let p = clean(raw)
+    const p = clean(raw)
     if (!p) return
     goto('files')
-    reset()
-    if (path !== p) {
-      setTrail([...trail.slice(0, cursor + 1), p])
-      move(trail.length ? cursor + 1 : 0)
+    edit(false)
+    updateTab(activeTab.id, (t) => {
+      const cur = t.trail[t.cursor] || ''
+      const nextTrail = cur !== p ? [...t.trail.slice(0, t.cursor + 1), p] : t.trail
+      const nextCursor = cur !== p ? (t.trail.length ? t.cursor + 1 : 0) : t.cursor
+      return {
+        ...t,
+        trail: nextTrail,
+        cursor: nextCursor,
+        term: '',
+        indexed: false,
+        filter: '',
+      }
+    })
+  }
+
+  function newTab(initialPath?: string) {
+    const targetPath = initialPath ? clean(initialPath) : path || defaultRootRef.current
+    const t = makeTab(targetPath || undefined)
+    setTabs((prev) => [...prev, t])
+    setActiveTabId(t.id)
+    goto('files')
+    edit(false)
+  }
+
+  function closeTab(id: string) {
+    if (tabs.length <= 1) return
+    const idx = tabs.findIndex((t) => t.id === id)
+    const next = tabs.filter((t) => t.id !== id)
+    setTabs(next)
+    if (activeTab.id === id) {
+      const fallback = next[Math.min(idx, next.length - 1)]
+      setActiveTabId(fallback.id)
     }
   }
+
+  function openExternalDir(rawPath: string, preferNewTab = true) {
+    const p = clean(rawPath)
+    if (!p) return
+    goto('files')
+    edit(false)
+    const existing = tabs.find((t) => (t.trail[t.cursor] || '').toLowerCase() === p.toLowerCase())
+    if (existing) {
+      setActiveTabId(existing.id)
+      return
+    }
+    if (preferNewTab && path) {
+      newTab(p)
+    } else {
+      go(p)
+    }
+  }
+
   function pin(p: string) {
     const has = pins.includes(p)
     setPins(has ? pins.filter((v) => v !== p) : [...pins, p])
     notify(has ? '已取消收藏' : '已添加到收藏')
   }
+
   function jump(i: number) {
     if (i < 0 || i >= trail.length) return
-    reset()
+    edit(false)
     goto('files')
-    move(i)
+    updateTab(activeTab.id, (t) => ({
+      ...t,
+      cursor: i,
+      term: '',
+      indexed: false,
+      filter: '',
+    }))
   }
+
   async function pick() {
     try {
       const p = await api<string | null>('pick')
@@ -119,6 +223,7 @@ function App() {
       notify(String(e))
     }
   }
+
   async function scan(p?: string) {
     if (active(status)) {
       goto('scan')
@@ -132,6 +237,7 @@ function App() {
       notify(String(e))
     }
   }
+
   async function start() {
     try {
       await api('scan_folder', { path: target, options })
@@ -143,17 +249,176 @@ function App() {
       notify(String(e))
     }
   }
-  useEffect(() => {
-    api<System>('places')
-      .then((s) => {
-        store(s)
-        const initial = (s.quick.find((d) => d.name === '图片') || s.quick[0] || s.drives[0])?.path
-        if (initial) setTrail([initial])
-        else goto('home')
+
+  async function dispatchFileOp(
+    sources: string[],
+    destDir: string,
+    kind: 'copy' | 'move',
+    conflict = 'rename',
+  ) {
+    try {
+      await api('start_file_op', { req: { kind, sources, dest_dir: destDir, conflict } })
+    } catch (e) {
+      notify(String(e))
+    }
+  }
+
+  async function handleDropIntoDir(sources: string[], destDir: string, kind: 'copy' | 'move') {
+    const cleanDest = clean(destDir)
+    if (!sources.length || !cleanDest) return
+    try {
+      const conflicts = await api<ConflictItem[]>('check_conflicts', {
+        sources,
+        destDir: cleanDest,
       })
-      .catch((e) => die(String(e)))
+      if (conflicts.length) {
+        setDropConflicts({ sources, destDir: cleanDest, kind, conflicts })
+      } else {
+        await dispatchFileOp(sources, cleanDest, kind, 'rename')
+      }
+    } catch (e) {
+      notify(String(e))
+    }
+  }
+
+  const externalActions = useRef({ openExternalDir, newTab })
+  externalActions.current = { openExternalDir, newTab }
+
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    async function boot() {
+      const off = await listen<{ path: string; newTab?: boolean }>('qixu:open-path', (e) => {
+        if (!disposed && e.payload?.path) externalActions.current.openExternalDir(e.payload.path, e.payload.newTab ?? true)
+      })
+      if (disposed) { off(); return }
+      unlisten = off
+      const s = await api<System>('places')
+      const paths = await api<string[]>('startup_target')
+      if (disposed) return
+      store(s)
+      const fallback = (s.quick.find((d) => d.name === '图片') || s.quick[0] || s.drives[0])?.path
+      defaultRootRef.current = fallback || ''
+      const initial = paths.length ? paths.map((p) => clean(p)) : fallback ? [fallback] : []
+      if (!initial.length) { goto('home'); return }
+      const opened = initial.map((p) => makeTab(p))
+      setTabs(opened)
+      setActiveTabId(opened[opened.length - 1].id)
+    }
+    boot().catch((e) => die(String(e)))
     api<Progress>('progress').then(progress)
+    return () => { disposed = true; unlisten?.() }
   }, [])
+
+  useEffect(() => {
+    let unlistenNav: (() => void) | undefined
+    let unlistenOp: (() => void) | undefined
+
+    let disposed = false
+    listen<{ action: string }>('qixu:navigate-page', (e) => {
+      const act = e.payload?.action
+      if (act === 'new_tab') {
+        externalActions.current.newTab()
+      } else if (act === 'settings_integration') {
+        setSettingsTab('integration')
+        goto('settings')
+        bumpIntegration((n) => n + 1)
+      }
+    }).then((fn) => (disposed ? fn() : (unlistenNav = fn)))
+
+    listen<OpProgress>('qixu:op-progress', (e) => {
+      const p = e.payload
+      setOpProg(p)
+      if (!p.active && p.status !== 'running') {
+        update((n) => n + 1)
+        if (p.moved?.length) {
+          const moved = new Set(p.moved)
+          setClipboard((prev) => {
+            if (prev?.mode !== 'cut') return prev
+            const items = prev.items.filter((item) => !moved.has(item.path))
+            return items.length ? { ...prev, items } : null
+          })
+        }
+        if (p.message) notify(p.message)
+        window.setTimeout(() => {
+          setOpProg((cur) => (cur && !cur.active && cur.id === p.id ? undefined : cur))
+        }, 2200)
+      }
+    }).then((fn) => (disposed ? fn() : (unlistenOp = fn)))
+
+    return () => {
+      disposed = true
+      unlistenNav?.()
+      unlistenOp?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | undefined
+    listen('qixu:busy', () => {
+      if (!disposed) notify('请等待操作完成或取消任务后再退出')
+    }).then((fn) => (disposed ? fn() : (unlisten = fn)))
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
+
+  // Global pointer drag-and-drop tracker across sidebar, breadcrumbs, and folder tiles.
+  useEffect(() => {
+    if (!drag) return
+    let activeTarget: Element | null = null
+
+    const clearHighlight = () => {
+      activeTarget?.classList.remove('dropTarget')
+      activeTarget = null
+    }
+
+    const onMove = (e: PointerEvent) => {
+      setDrag((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY, copy: e.ctrlKey } : null))
+      const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drop-dir]') || null
+      if (el !== activeTarget) {
+        clearHighlight()
+        if (el) {
+          el.classList.add('dropTarget')
+          activeTarget = el
+        }
+      }
+    }
+
+    const onUp = (e: PointerEvent) => {
+      if (!document.hasFocus()) {
+        setDrag(null)
+        return
+      }
+      const targetEl =
+        document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-drop-dir]') || null
+      const destDir = targetEl?.getAttribute('data-drop-dir') || ''
+      clearHighlight()
+      const currentDrag = drag
+      setDrag(null)
+      if (destDir && currentDrag.items.length) {
+        const sources = currentDrag.items.map((it) => it.path)
+        const kind = e.ctrlKey ? 'copy' : 'move'
+        void handleDropIntoDir(sources, destDir, kind)
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp, { once: true })
+    const cancel = () => setDrag(null)
+    window.addEventListener('pointercancel', cancel, { once: true })
+    window.addEventListener('blur', cancel, { once: true })
+    return () => {
+      clearHighlight()
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', cancel)
+      window.removeEventListener('blur', cancel)
+    }
+  }, [drag?.items])
+
   const busy = active(status)
   useEffect(() => {
     if (!busy) return
@@ -184,24 +449,38 @@ function App() {
       clearTimeout(id)
     }
   }, [busy])
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme
   }, [theme])
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (document.querySelector('.viewer,.shade')) return
+      if (e.ctrlKey && e.key.toLowerCase() === 't') {
+        e.preventDefault()
+        newTab()
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'w' && page === 'files' && tabs.length > 1) {
+        e.preventDefault()
+        closeTab(activeTab.id)
+        return
+      }
       if (e.ctrlKey && ['l', 'k', 'f', 'o'].includes(e.key.toLowerCase())) {
         e.preventDefault()
-        if (e.key === 'o') {
+        if (e.key.toLowerCase() === 'o') {
           pick()
           return
         }
         goto('files')
-        if (e.key === 'l') {
+        if (e.key.toLowerCase() === 'l') {
           edit(true)
           return
         }
-        if (e.key === 'k') index(true)
+        if (e.key.toLowerCase() === 'k') {
+          updateTab(activeTab.id, (t) => ({ ...t, indexed: true }))
+        }
         requestAnimationFrame(() => {
           input.current?.focus()
           input.current?.select()
@@ -222,11 +501,13 @@ function App() {
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   })
+
   const parts = path.split('\\').filter(Boolean)
   const link = (p: string, icon: React.ReactNode, title: string, extra?: React.ReactNode) => (
     <button
       key={p}
       title={p}
+      data-drop-dir={p}
       className={page === 'files' && !indexed && path === p ? 'here' : ''}
       onClick={() => go(p)}
     >
@@ -235,6 +516,7 @@ function App() {
       {extra}
     </button>
   )
+
   return (
     <div
       className={'app ' + (collapsed ? 'mini' : '')}
@@ -384,6 +666,7 @@ function App() {
                           {i > 0 && <ChevronRight size={13} />}
                           <button
                             className="ellipsis"
+                            data-drop-dir={partial}
                             onClick={(e) => {
                               e.stopPropagation()
                               if (i === parts.length - 1) edit(true)
@@ -416,7 +699,7 @@ function App() {
               <button
                 onClick={() => {
                   goto('files')
-                  index(false)
+                  updateTab(activeTab.id, (t) => ({ ...t, indexed: false }))
                   input.current?.focus()
                 }}
               >
@@ -425,7 +708,7 @@ function App() {
               <button
                 onClick={() => {
                   goto('files')
-                  index(true)
+                  updateTab(activeTab.id, (t) => ({ ...t, indexed: true }))
                   input.current?.focus()
                 }}
               >
@@ -437,7 +720,10 @@ function App() {
               value={term}
               onFocus={() => goto('files')}
               placeholder={indexed ? '搜索全部索引' : '搜索当前文件夹'}
-              onChange={(e) => search(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value
+                updateTab(activeTab.id, (t) => ({ ...t, term: v }))
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
                   reset()
@@ -465,16 +751,64 @@ function App() {
             </button>
           </div>
         </header>
+        {page === 'files' && (
+          <div className="tabBar row" role="tablist">
+            {tabs.map((t) => {
+              const tp = t.trail[t.cursor] || ''
+              const title = t.indexed ? '索引搜索' : tp ? name(tp) : '新标签页'
+              const isCur = t.id === activeTab.id
+              return (
+                <div
+                  key={t.id}
+                  role="tab"
+                  aria-selected={isCur}
+                  title={tp || title}
+                  className={'tabItem row ' + (isCur ? 'active' : '')}
+                  onClick={() => {
+                    edit(false)
+                    setActiveTabId(t.id)
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1 && tabs.length > 1) {
+                      e.preventDefault()
+                      closeTab(t.id)
+                    }
+                  }}
+                >
+                  <FileTypeIcon file={{ kind: 'folder', ext: '' }} size={15} />
+                  <span className="ellipsis">{title}</span>
+                  {tabs.length > 1 && (
+                    <button
+                      className="tabClose"
+                      title="关闭标签页 Ctrl+W"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        closeTab(t.id)
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+            <button className="tabAdd" title="新建标签页 Ctrl+T" onClick={() => newTab()}>
+              <Plus size={15} />
+            </button>
+          </div>
+        )}
         {fatal ? (
           <div className="empty">{fatal}</div>
         ) : page === 'files' ? (
           path ? (
             <Browser
+              key={activeTab.id}
               path={path}
               name={name(path)}
               term={term}
               indexed={indexed}
               go={go}
+              openTab={(p) => newTab(p)}
               pick={pick}
               notify={notify}
               hidden={hidden}
@@ -484,8 +818,12 @@ function App() {
               scan={scan}
               reset={reset}
               filter={filter}
-              setFilter={setFilter}
+              setFilter={(f) => updateTab(activeTab.id, (t) => ({ ...t, filter: f }))}
               version={version}
+              bumpVersion={() => update((n) => n + 1)}
+              clipboard={clipboard}
+              setClipboard={setClipboard}
+              onStartDrag={(payload) => setDrag(payload)}
             />
           ) : (
             <div className="empty">
@@ -511,6 +849,9 @@ function App() {
             setHidden={setHidden}
             hover={hover}
             setHover={setHover}
+            settingsTab={settingsTab}
+            setSettingsTab={setSettingsTab}
+            integrationTick={integrationTick}
           />
         )}
       </main>
@@ -548,6 +889,85 @@ function App() {
             </button>
           </div>
         </Dialog>
+      )}
+      {dropConflicts && (
+        <Dialog title="目标位置存在同名项目" close={() => setDropConflicts(null)}>
+          <p>
+            准备{dropConflicts.kind === 'move' ? '移动' : '复制'}到 {dropConflicts.destDir}，发现{' '}
+            {dropConflicts.conflicts.length} 个同名冲突：
+          </p>
+          <div className="conflictList">
+            {dropConflicts.conflicts.map((c) => (
+              <div className="row" key={c.dst}>
+                <b className="ellipsis space">{c.name}</b>
+                <small>{c.is_dir ? '文件夹' : format(c.src_bytes)}</small>
+              </div>
+            ))}
+          </div>
+          <div className="row end">
+            <button className="outline" onClick={() => setDropConflicts(null)}>
+              取消
+            </button>
+            <button
+              className="outline"
+              onClick={() => {
+                const d = dropConflicts
+                setDropConflicts(null)
+                void dispatchFileOp(d.sources, d.destDir, d.kind, 'skip')
+              }}
+            >
+              跳过冲突
+            </button>
+            <button
+              className="outline"
+              onClick={() => {
+                const d = dropConflicts
+                setDropConflicts(null)
+                void dispatchFileOp(d.sources, d.destDir, d.kind, 'rename')
+              }}
+            >
+              自动重命名保留
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {drag && (
+        <div className="dragGhost row" style={{ left: drag.x + 14, top: drag.y + 14 }}>
+          <FileTypeIcon file={drag.items[0]} size={18} />
+          <span>
+            {drag.copy ? '复制到…' : '移动到…'} · {drag.items.length} 项
+          </span>
+        </div>
+      )}
+      {opProg && (
+        <div className="opCard">
+          <div className="row">
+            {opProg.active ? (
+              <StatusIcon kind="loading" size={16} />
+            ) : (
+              <StatusIcon kind={opProg.status === 'error' ? 'error' : 'success'} size={16} />
+            )}
+            <b>{opProg.active ? (opProg.kind === 'move' ? '正在移动' : '正在复制') : opProg.status === 'done' ? '已完成' : opProg.status === 'cancelled' ? '已取消' : '未完成'}</b>
+            <small className="space ellipsis">{opProg.current || opProg.message}</small>
+            {opProg.active && (
+              <button className="outline" onClick={() => api('cancel_file_op')}>
+                取消
+              </button>
+            )}
+          </div>
+          {opProg.active && (
+            <div className="progress">
+              <i
+                style={{
+                  width:
+                    (opProg.total_bytes > 0
+                      ? (100 * opProg.completed_bytes) / opProg.total_bytes
+                      : (100 * opProg.completed_items) / Math.max(1, opProg.total_items)) + '%',
+                }}
+              />
+            </div>
+          )}
+        </div>
       )}
       {message && <div className="toast">{message}</div>}
     </div>

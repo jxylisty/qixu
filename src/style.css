@@ -2106,3 +2106,194 @@ footer {
     margin-bottom: 7px;
   }
 }
+
+/* Multi-tabs, drag-and-drop, file operations & system integration */
+.tabBar {
+  height: 36px;
+  padding: 0 var(--pad);
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--line);
+  gap: 5px;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.tabBar::-webkit-scrollbar {
+  height: 4px;
+}
+.tabItem {
+  max-width: 185px;
+  min-width: 96px;
+  height: 27px;
+  padding: 0 8px 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: var(--second);
+  font-size: 12px;
+  gap: 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.tabItem:hover {
+  background: var(--over);
+  color: var(--ink);
+}
+.tabItem.active {
+  background: var(--bg);
+  border-color: var(--edge);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #10242010;
+}
+.tabClose {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--muted);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.tabClose:hover {
+  background: var(--over);
+  color: var(--ink);
+}
+.tabAdd {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--second);
+  flex-shrink: 0;
+}
+.tabAdd:hover {
+  background: var(--over);
+  color: var(--ink);
+}
+.entry.cutting {
+  opacity: 0.48;
+}
+.dragGhost {
+  position: fixed;
+  z-index: 95;
+  pointer-events: none;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--mark);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  gap: 8px;
+}
+[data-drop-dir].dropTarget {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+  background: var(--tint) !important;
+  color: var(--accent) !important;
+}
+.fileArea.dropOver {
+  outline: 2px dashed var(--mark);
+  outline-offset: -6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tint) 35%, transparent);
+}
+.opCard {
+  position: fixed;
+  z-index: 85;
+  right: 22px;
+  bottom: 54px;
+  width: min(360px, 85vw);
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--bg);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.opCard .progress {
+  margin: 10px 0 0;
+  height: 5px;
+}
+.expBadge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+.statusPill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 99px;
+}
+.pill-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
+}
+.pill-off {
+  background: var(--well);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.pill-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+.pill-err {
+  background: var(--err-bg);
+  color: var(--err);
+  border: 1px solid var(--err-border);
+}
+.integrationHero {
+  margin-bottom: 18px;
+}
+.integrationHero p {
+  margin-top: 3px;
+  color: var(--second);
+}
+.dangerBtn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--err-bg);
+  color: var(--err);
+  border: 1px solid var(--err-border);
+  flex-shrink: 0;
+}
+.dangerBtn:enabled:hover {
+  background: var(--err);
+  color: white;
+  border-color: var(--err);
+}
+.historyRow {
+  padding: 11px 6px;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+.historyRow b {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.conflictList {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: var(--panel);
+}
+.conflictList > .row {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.conflictList > .row:last-child {
+  border-bottom: 0;
+}

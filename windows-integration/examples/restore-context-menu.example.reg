@@ -1,0 +1,25 @@
+Windows Registry Editor Version 5.00
+; Qixu Windows Integration - Emergency Restore Script
+; Example only. Generate a restore file from your own ledger before use.
+; Importing this file cannot verify live ownership.
+
+[HKEY_CURRENT_USER\Software\Classes\Drive\shell\QixuOpen\command]
+@=-
+
+[HKEY_CURRENT_USER\Software\Classes\Drive\shell\QixuOpen]
+@=-
+"Icon"=-
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\QixuOpen\command]
+@=-
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\QixuOpen]
+@=-
+"Icon"=-
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\QixuOpen\command]
+@=-
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\QixuOpen]
+@=-
+"Icon"=-

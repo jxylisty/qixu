@@ -62,6 +62,78 @@ export type Progress = {
   message: string
 }
 export type Options = { duplicates: boolean; images: boolean; skip: string }
+export type FeatureLiveStatus = {
+  id: string
+  label: string
+  experimental: boolean
+  state: 'off' | 'active' | 'external_conflict' | 'drifted'
+  enabled: boolean
+  tracked_in_ledger: boolean
+  detail: string
+}
+export type IntegrationStatus = {
+  overall_mode: 'normal' | 'partial_takeover' | 'full_takeover' | 'degraded' | 'conflict'
+  win_e: FeatureLiveStatus
+  folder_open: FeatureLiveStatus
+  drive_open: FeatureLiveStatus
+  context_menu: FeatureLiveStatus
+  autostart: FeatureLiveStatus
+  tray_enabled: boolean
+  close_to_tray: boolean
+  backup: {
+    ledger_path: string
+    ledger_exists: boolean
+    tracked_entries: number
+    last_updated_unix: number
+    distribution_mode: 'installed' | 'portable'
+    path_drifted: boolean
+    recorded_launcher_path: string
+  }
+  binaries: {
+    desktop_exe: string
+    launcher_exe: string
+    launcher_available: boolean
+    recovery_exe: string
+    recovery_available: boolean
+  }
+}
+export type ConflictItem = {
+  src: string
+  dst: string
+  name: string
+  src_bytes: number
+  dst_bytes: number
+  src_mtime: number
+  dst_mtime: number
+  is_dir: boolean
+}
+export type OpProgress = {
+  active: boolean
+  id: string
+  kind: string
+  current: string
+  moved?: string[]
+  completed_items: number
+  total_items: number
+  completed_bytes: number
+  total_bytes: number
+  status: string
+  message: string
+}
+export type OpEntryRecord = { src: string; dst: string; is_dir: boolean }
+export type OpRecord = {
+  id: string
+  timestamp: number
+  kind: string
+  summary: string
+  entries: OpEntryRecord[]
+  status: string
+  reversible: boolean
+  undone: boolean
+  note: string
+}
+export type ClipboardState = { mode: 'copy' | 'cut'; items: Item[] }
+export type DragPayload = { items: Item[]; x: number; y: number; copy: boolean }
 export const active = (p?: Progress) => ['walk', 'hash', 'images'].includes(p?.phase || '')
 export const kinds: Record<string, [string, typeof File, string]> = {
   folder: ['文件夹', Folder, '#d98a1f'],

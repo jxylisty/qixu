@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod catalog;
+mod fileops;
+mod integration;
 mod media;
 mod scan;
 use anyhow::{bail, Result};
@@ -40,8 +42,35 @@ struct Engine {
     progress: Mutex<Progress>,
     stop: AtomicBool,
     media: Semaphore,
+    pending_open: Mutex<Option<Vec<String>>>,
+    prefs: Mutex<integration::DesktopPrefs>,
+    prefs_path: PathBuf,
+    tray_enabled: AtomicBool,
+    close_to_tray: AtomicBool,
+    quitting: AtomicBool,
+    pipe_stop: Arc<AtomicBool>,
+    op_progress: Mutex<fileops::OpProgress>,
+    writing: AtomicBool,
+    op_stop: AtomicBool,
+    op_history: Mutex<Vec<fileops::OpRecord>>,
 }
 type Shared = Arc<Engine>;
+// A scan and a file mutation both publish index changes. Keep their commit windows disjoint.
+struct WriteGuard(Shared);
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        self.0.writing.store(false, Ordering::Release);
+    }
+}
+fn writer(e: &Shared) -> Result<WriteGuard> {
+    if e.writing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        bail!("请等待当前扫描或文件操作完成后再试")
+    }
+    Ok(WriteGuard(e.clone()))
+}
 type Reply<T> = Result<T, String>;
 async fn work<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Reply<T> {
     tauri::async_runtime::spawn_blocking(f)
@@ -83,7 +112,6 @@ fn folder(s: &str) -> Result<PathBuf> {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLogicalDrives() -> u32;
-    fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
     fn GetDriveTypeW(path: *const u16) -> u32;
     fn GetDiskFreeSpaceExW(
         path: *const u16,
@@ -179,10 +207,8 @@ fn open_with(path: &Path) -> Result<()> {
 async fn launch(path: String, reveal: bool) -> Reply<()> {
     work(move || {
         let p = local(&path)?;
-        let mut cmd = std::process::Command::new("explorer.exe");
         if reveal {
-            use std::os::windows::process::CommandExt;
-            cmd.raw_arg(format!("/select,\"{}\"", p.display()));
+            integration::spawn_native_explorer(&[format!("/select,\"{}\"", p.display())])?;
         } else if !p.is_dir()
             && !matches!(
                 catalog::kind(&catalog::ext(&p)),
@@ -191,18 +217,22 @@ async fn launch(path: String, reveal: bool) -> Reply<()> {
         {
             return open_with(&p);
         } else {
-            cmd.arg(p);
+            integration::spawn_native_explorer(&[path_string(&p)])?;
         }
-        cmd.spawn()?;
         Ok(())
     })
     .await
 }
 #[tauri::command]
-async fn name_entry(path: String, name: String, create: bool) -> Reply<String> {
+async fn name_entry(
+    engine: State<'_, Shared>,
+    path: String,
+    name: String,
+    create: bool,
+) -> Reply<String> {
+    let e = engine.inner().clone();
     work(move || {
-        use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::fs::MetadataExt;
+        let _guard = writer(&e)?;
         if name.trim().is_empty()
             || name.ends_with([' ', '.'])
             || name
@@ -221,26 +251,28 @@ async fn name_entry(path: String, name: String, create: bool) -> Reply<String> {
         {
             bail!("这是 Windows 保留名称")
         }
-        if fs::symlink_metadata(&path)?.file_attributes() & 0x400 != 0 {
-            bail!("请在资源管理器中操作链接或重解析点")
-        }
-        let src = local(&path)?;
+        let src = if create {
+            folder(&path)?
+        } else {
+            fileops::source(&path)?
+        };
         let dest = if create {
-            folder(&path)?.join(name)
+            src.join(name)
         } else {
             src.parent()
                 .ok_or_else(|| anyhow::anyhow!("不能重命名磁盘"))?
                 .join(name)
         };
-        if create {
-            fs::create_dir(&dest)?
+        let removed = if create {
+            fs::create_dir(&dest)?;
+            fileops::record_simple_op(&e, "mkdir", &src, &dest, true);
+            vec![]
         } else {
-            let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-            // MoveFileW never replaces an existing destination.
-            if unsafe { MoveFileW(wide(&src).as_ptr(), wide(&dest).as_ptr()) } == 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
-        }
+            fileops::move_local(&src, &dest)?;
+            fileops::record_simple_op(&e, "rename", &src, &dest, dest.is_dir());
+            vec![src]
+        };
+        catalog::sync_changes(&e, &removed, std::slice::from_ref(&dest))?;
         Ok(path_string(&dest))
     })
     .await
@@ -271,6 +303,7 @@ fn cancel(engine: State<Shared>) {
 #[tauri::command]
 fn scan_folder(engine: State<Shared>, path: String, options: scan::Options) -> Reply<()> {
     let e = engine.inner().clone();
+    let guard = writer(&e).map_err(|err| err.to_string())?;
     let mut state = e.progress.lock().unwrap();
     if scan::active(&state.phase) {
         return Err("已有扫描正在进行".into());
@@ -283,6 +316,7 @@ fn scan_folder(engine: State<Shared>, path: String, options: scan::Options) -> R
     };
     drop(state);
     std::thread::spawn(move || {
+        let _guard = guard;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             scan::run(&e, &path, options)
         }));
@@ -306,6 +340,7 @@ fn scan_folder(engine: State<Shared>, path: String, options: scan::Options) -> R
 async fn forget(engine: State<'_, Shared>, root: String) -> Reply<()> {
     let e = engine.inner().clone();
     work(move || {
+        let _guard = writer(&e)?;
         let state = e.progress.lock().unwrap();
         if scan::active(&state.phase) {
             bail!("请等待扫描结束")
@@ -317,11 +352,21 @@ async fn forget(engine: State<'_, Shared>, root: String) -> Reply<()> {
     .await
 }
 fn main() {
+    let Some(startup) = integration::prepare_startup() else {
+        return;
+    };
+    let initial_open = startup.open_path.clone();
+
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             let base = app.path().app_local_data_dir()?;
             let cache = base.join("thumbs");
             fs::create_dir_all(&cache)?;
+            let prefs_path = base.join("desktop-prefs.json");
+            let prefs = integration::DesktopPrefs::load(&prefs_path);
+            let tray_enabled = prefs.tray_enabled;
+            let close_to_tray = prefs.close_to_tray;
+
             let engine = Arc::new(Engine {
                 db: base.join("assets.sqlite3"),
                 cache,
@@ -329,12 +374,45 @@ fn main() {
                 progress: Default::default(),
                 stop: AtomicBool::new(false),
                 media: Semaphore::new(2),
+                pending_open: Mutex::new(Some(initial_open.into_iter().collect())),
+                prefs: Mutex::new(prefs),
+                prefs_path,
+                tray_enabled: AtomicBool::new(tray_enabled),
+                close_to_tray: AtomicBool::new(close_to_tray),
+                quitting: AtomicBool::new(false),
+                pipe_stop: Arc::new(AtomicBool::new(false)),
+                op_progress: Mutex::new(Default::default()),
+                writing: AtomicBool::new(false),
+                op_stop: AtomicBool::new(false),
+                op_history: Mutex::new(Vec::new()),
             });
             catalog::init(&engine)?;
             let thumbs = engine.cache.clone();
             std::thread::spawn(move || media::trim_cache(&thumbs));
-            app.manage(engine);
+            app.manage(engine.clone());
+            integration::init_desktop_integration(app.handle(), engine, &startup)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let engine = window.state::<Shared>();
+                if !engine.quitting.load(Ordering::Relaxed)
+                    && engine.tray_enabled.load(Ordering::Relaxed)
+                    && engine.close_to_tray.load(Ordering::Relaxed)
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if engine.writing.load(Ordering::Acquire) {
+                    use tauri::Emitter;
+                    api.prevent_close();
+                    let _ = window.emit("qixu:busy", ());
+                } else {
+                    engine.pipe_stop.store(true, Ordering::Relaxed);
+                    qixu_win_core::ipc::wake_pipe_server(
+                        &qixu_win_core::ipc::pipe_name_for_current_user(),
+                    );
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             places,
@@ -350,7 +428,21 @@ fn main() {
             media::preview,
             media::dimensions,
             media::stream,
-            media::storage
+            media::storage,
+            integration::startup_target,
+            integration::integration_status,
+            integration::integration_toggle,
+            integration::integration_restore_all,
+            integration::integration_export_restore,
+            integration::integration_open_recovery_dir,
+            fileops::check_conflicts,
+            fileops::start_file_op,
+            fileops::trash_items,
+            fileops::open_recycle_bin,
+            fileops::op_status,
+            fileops::cancel_file_op,
+            fileops::op_history,
+            fileops::undo_op
         ])
         .run(tauri::generate_context!())
         .expect("无法启动栖序");

@@ -1,0 +1,10 @@
+[package]
+name = "qixu-recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone recovery and HKCU context-menu manager for Qixu"
+
+[dependencies]
+qixu-win-core = { path = "../../crates/qixu-win-core" }
+serde_json.workspace = true

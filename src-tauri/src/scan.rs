@@ -9,6 +9,20 @@ pub struct Options {
     images: bool,
     skip: String,
 }
+pub fn project_marker(name: &str, project: Option<&'static str>) -> Option<&'static str> {
+    match name {
+        "package.json" => Some("Node.js · package.json"),
+        "cargo.toml" => Some("Rust · Cargo.toml"),
+        "pyproject.toml" => Some("Python · pyproject.toml"),
+        "requirements.txt" => Some("Python · requirements.txt"),
+        "go.mod" => Some("Go · go.mod"),
+        "pom.xml" => Some("Java · pom.xml"),
+        "pubspec.yaml" => Some("Dart · pubspec.yaml"),
+        x if x.ends_with(".sln") => Some("Visual Studio · .sln"),
+        ".git" if project.is_none() => Some("Git · .git"),
+        _ => project,
+    }
+}
 pub fn active(s: &str) -> bool {
     matches!(s, "walk" | "hash" | "images")
 }
@@ -99,18 +113,7 @@ impl Scan<'_> {
                 continue;
             };
             let name = d.file_name().to_string_lossy().to_lowercase();
-            project = match name.as_str() {
-                "package.json" => Some("Node.js · package.json"),
-                "cargo.toml" => Some("Rust · Cargo.toml"),
-                "pyproject.toml" => Some("Python · pyproject.toml"),
-                "requirements.txt" => Some("Python · requirements.txt"),
-                "go.mod" => Some("Go · go.mod"),
-                "pom.xml" => Some("Java · pom.xml"),
-                "pubspec.yaml" => Some("Dart · pubspec.yaml"),
-                x if x.ends_with(".sln") => Some("Visual Studio · .sln"),
-                ".git" if project.is_none() => Some("Git · .git"),
-                _ => project,
-            };
+            project = project_marker(&name, project);
             if m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0
                 || path == self.e.db.parent().unwrap()
                 || (m.is_dir()
@@ -290,6 +293,10 @@ pub fn run(e: &Engine, path: &str, opt: Options) -> Result<()> {
     db.execute(
         "INSERT INTO roots(path,complete) VALUES(?,0) ON CONFLICT(path) DO UPDATE SET complete=0",
         [&root],
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO scan_rules(root,skip_names) VALUES(?,?)",
+        params![root, opt.skip],
     )?;
     db.execute("DELETE FROM similar WHERE root=?", [&root])?;
     let mut scan = Scan {

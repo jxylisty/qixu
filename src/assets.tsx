@@ -47,6 +47,7 @@ import {
 } from './core'
 import { Viewer } from './preview'
 import { localRules } from './advice'
+import IntegrationSettings from './integration'
 export type Page = 'home' | 'files' | 'scan' | 'advice' | 'settings'
 type Props = {
   page: Page
@@ -65,6 +66,9 @@ type Props = {
   setHover: (v: boolean) => void
   hidden: boolean
   setHidden: (v: boolean) => void
+  settingsTab?: 'general' | 'integration'
+  setSettingsTab?: (v: 'general' | 'integration') => void
+  integrationTick?: number
 }
 const panels: Record<string, [string, typeof Folder, string]> = {
   large: ['大文件', Files, '按文件逻辑大小排序'],
@@ -335,7 +339,10 @@ export default function Assets(p: Props) {
     [section, choose] = useState('large'),
     [dialog, setDialog] = useState('')
   const [store, save] = useState<{ size: number; count: number; db: string; dbSize: number }>(),
-    [remove, ask] = useState('')
+    [remove, ask] = useState(''),
+    [localTab, setLocalTab] = useState<'general' | 'integration'>('general')
+  const settingsTab = p.settingsTab ?? localTab
+  const setSettingsTab = p.setSettingsTab ?? setLocalTab
   const busy = active(status)
   function storage(clear = false) {
     api<typeof store>('storage', { clear })
@@ -433,6 +440,26 @@ export default function Assets(p: Props) {
         {error && <p>{error}</p>}
         {page === 'settings' ? (
           <>
+            <div className="tools row" style={{ margin: '0 0 22px', minHeight: 44 }}>
+              <div className="tabs">
+                <button
+                  className={settingsTab === 'general' ? 'chosen' : ''}
+                  onClick={() => setSettingsTab('general')}
+                >
+                  常规设置
+                </button>
+                <button
+                  className={settingsTab === 'integration' ? 'chosen' : ''}
+                  onClick={() => setSettingsTab('integration')}
+                >
+                  系统集成
+                </button>
+              </div>
+            </div>
+            {settingsTab === 'integration' ? (
+              <IntegrationSettings notify={notify} refreshSignal={p.integrationTick || 0} />
+            ) : (
+              <>
             <div className="block">
               <h3>外观与浏览</h3>
               <div className="setting row">
@@ -516,6 +543,8 @@ export default function Assets(p: Props) {
               </div>
             </div>
             <p>栖序 Qixu · 0.1.0　所有分析均在本机运行</p>
+              </>
+            )}
             {remove && (
               <Dialog title="移除此目录的索引？" close={() => ask('')}>
                 <p className="select">{remove}</p>

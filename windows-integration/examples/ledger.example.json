@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "updated_at_unix": 1797262287,
+  "launcher_path": "C:\\Program Files\\Qixu\\qixu-launcher.exe",
+  "icon_path": "C:\\Program Files\\Qixu\\Qixu.exe",
+  "entries": [
+    {
+      "id": "ctx_dir_verb",
+      "feature": "context_menu_directory",
+      "hive": "HKCU",
+      "subkey": "Software\\Classes\\Directory\\shell\\QixuOpen",
+      "existed_before": false,
+      "original_values": {},
+      "written_values": {
+        "": {
+          "type": "sz",
+          "data": "使用栖序打开"
+        },
+        "Icon": {
+          "type": "sz",
+          "data": "C:\\Program Files\\Qixu\\Qixu.exe,0"
+        }
+      },
+      "created_at_unix": 1797262287
+    },
+    {
+      "id": "ctx_dir_cmd",
+      "feature": "context_menu_directory",
+      "hive": "HKCU",
+      "subkey": "Software\\Classes\\Directory\\shell\\QixuOpen\\command",
+      "existed_before": false,
+      "original_values": {},
+      "written_values": {
+        "": {
+          "type": "sz",
+          "data": "\"C:\\Program Files\\Qixu\\qixu-launcher.exe\" --from-context-menu --open \"%1\""
+        }
+      },
+      "created_at_unix": 1797262287
+    }
+  ],
+  "operations": [
+    {
+      "timestamp_unix": 1797262287,
+      "action": "backup_before_write",
+      "outcome": "ok",
+      "detail": "staged 2 entries"
+    },
+    {
+      "timestamp_unix": 1797262287,
+      "action": "write_registry",
+      "outcome": "ok",
+      "detail": "applied 2 HKCU entries"
+    }
+  ]
+}

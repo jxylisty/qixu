@@ -13,6 +13,7 @@ pub fn init(e: &Engine) -> Result<()> {
     connect(e)?.execute_batch("
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY,last INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,skipped INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS scan_rules(root TEXT PRIMARY KEY REFERENCES roots(path) ON DELETE CASCADE, skip_names TEXT);
     CREATE TABLE IF NOT EXISTS root_projects(root TEXT PRIMARY KEY REFERENCES roots(path) ON DELETE CASCADE,
       name TEXT,project TEXT,mtime INTEGER,bytes INTEGER);
     CREATE TABLE IF NOT EXISTS items(
@@ -282,4 +283,162 @@ pub fn report(e: &Engine, root: &str, section: &str, offset: i64) -> Result<Valu
         items.truncate(60);
         Ok(json!({"items":items,"more":more}))
     }
+}
+
+/// Publish both sides of a mutation in one transaction. Literal path boundaries
+/// avoid matching siblings containing SQL wildcard characters.
+pub fn sync_changes(e: &Engine, removed: &[PathBuf], added: &[PathBuf]) -> Result<()> {
+    *e.snapshot.lock().unwrap() = Default::default();
+    if removed.is_empty() && added.is_empty() {
+        return Ok(());
+    }
+    let result = sync_index(e, removed, added);
+    result.map_err(|err| anyhow::anyhow!("文件操作已执行，索引未完整同步，请重新扫描：{err}"))
+}
+
+fn sync_index(e: &Engine, removed: &[PathBuf], added: &[PathBuf]) -> Result<()> {
+    let mut db = connect(e)?;
+    let tx = db.transaction()?;
+    let roots = tx
+        .prepare(
+            "SELECT path,coalesce(skip_names,'') FROM roots LEFT JOIN scan_rules ON root=path",
+        )?
+        .query_map([], |r| {
+            Ok((
+                PathBuf::from(r.get::<_, String>(0)?),
+                r.get::<_, String>(1)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let gen = now();
+    for (base, skip) in roots {
+        let root = path_string(&base);
+        let skip: Vec<_> = skip
+            .split([',', '，', '\n'])
+            .map(|s| s.trim().to_lowercase())
+            .collect();
+        let mut parents = std::collections::BTreeSet::new();
+        for p in removed {
+            if base.starts_with(p) {
+                tx.execute("UPDATE roots SET complete=0 WHERE path=?", [&root])?;
+                tx.execute("DELETE FROM root_projects WHERE root=?", [&root])?;
+                tx.execute("DELETE FROM similar WHERE root=?", [&root])?;
+                tx.execute("DELETE FROM items WHERE root=?", [&root])?;
+                continue;
+            }
+            if !p.starts_with(&base) {
+                continue;
+            }
+            let s = path_string(p);
+            let prefix = format!("{s}\\");
+            let end = format!("{s}]");
+            tx.execute("DELETE FROM similar WHERE root=?1 AND (a=?2 OR b=?2 OR (a>=?3 AND a<?4) OR (b>=?3 AND b<?4))",params![root,s,prefix,end])?;
+            tx.execute(
+                "DELETE FROM items WHERE root=?1 AND (path=?2 OR (path>=?3 AND path<?4))",
+                params![root, s, prefix, end],
+            )?;
+            if let Some(dir) = p.parent() {
+                parents.insert(dir.to_path_buf());
+            }
+        }
+        let mut stack = Vec::new();
+        for p in added {
+            if base.starts_with(p) && base.exists() {
+                stack.push(base.clone());
+                continue;
+            }
+            if p.starts_with(&base) {
+                if let Some(dir) = p.parent() {
+                    if dir != base
+                        && !tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM items WHERE path=? AND kind='folder')",
+                            [path_string(dir)],
+                            |r| r.get::<_, bool>(0),
+                        )?
+                    {
+                        continue;
+                    }
+                    parents.insert(dir.to_path_buf());
+                }
+                stack.push(p.clone());
+            }
+        }
+        while let Some(p) = stack.pop() {
+            let m = fs::symlink_metadata(&p)?;
+            let item = Item::new(&p, &m);
+            let name = item.name.to_lowercase();
+            if m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0
+                || p == e.db.parent().unwrap()
+                || (p != base
+                    && m.is_dir()
+                    && (skip.contains(&name)
+                        || matches!(name.as_str(), "$recycle.bin" | "system volume information")))
+            {
+                continue;
+            }
+            if p != base {
+                tx.prepare_cached(
+                    "INSERT OR REPLACE INTO items(path,root,parent,name,ext,kind,bytes,mtime,gen)
+                   VALUES(?,?,?,?,?,?,?,?,?)",
+                )?
+                .execute(params![
+                    item.path,
+                    root,
+                    path_string(p.parent().unwrap()),
+                    item.name,
+                    item.ext,
+                    item.kind,
+                    item.bytes,
+                    item.mtime,
+                    gen
+                ])?;
+            }
+            if m.is_dir() {
+                for entry in fs::read_dir(&p)? {
+                    stack.push(entry?.path())
+                }
+                parents.insert(p);
+            }
+        }
+        let mut dirs = std::collections::BTreeSet::new();
+        for p in parents {
+            for dir in p.ancestors().take_while(|a| a.starts_with(&base)) {
+                if !dirs.insert(dir.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        for dir in dirs.into_iter().rev() {
+            let path = path_string(&dir);
+            let (bytes,last):(i64,i64)=tx.prepare_cached("SELECT coalesce(sum(bytes),0),coalesce(max(mtime),0) FROM items WHERE parent=?")?
+                .query_row([&path],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let mut empty = true;
+            let mut marker = None;
+            for entry in fs::read_dir(&dir)? {
+                empty = false;
+                marker = scan::project_marker(
+                    &entry?.file_name().to_string_lossy().to_lowercase(),
+                    marker,
+                );
+            }
+            let mtime = last.max(modified(&fs::metadata(&dir)?));
+            if dir == base {
+                tx.execute("DELETE FROM root_projects WHERE root=?", [&root])?;
+                if let Some(project) = marker {
+                    let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+                    tx.execute(
+                        "INSERT INTO root_projects VALUES (?,?,?,?,?)",
+                        params![root, name, project, mtime, bytes],
+                    )?;
+                }
+            } else {
+                tx.prepare_cached(
+                    "UPDATE items SET bytes=?,mtime=?,empty=?,project=? WHERE path=?",
+                )?
+                .execute(params![bytes, mtime, empty, marker, path])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }

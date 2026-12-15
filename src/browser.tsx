@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   GalleryHorizontal,
   Check,
@@ -17,9 +18,15 @@ import {
   Eye,
   FolderSearch,
   Image as ImageIcon,
+  FolderPlus,
+  Pencil,
+  Scissors,
+  ClipboardPaste,
+  Trash2,
+  History,
+  Undo2,
+  ExternalLink,
 } from 'lucide-react'
-import { FolderPlus, Pencil } from 'lucide-react'
-import { StatusIcon } from './icons'
 import {
   api,
   Dialog,
@@ -31,12 +38,16 @@ import {
   count,
   date,
   kinds,
-  leaf,
   copy,
   launch,
   type Notify,
   type Item,
+  type ConflictItem,
+  type OpRecord,
+  type ClipboardState,
+  type DragPayload,
 } from './core'
+import { StatusIcon } from './icons'
 import { PreviewPane, Thumb, Viewer } from './preview'
 
 type Chunk = { path: string; count: number; counts: Record<string, number>; items: Item[]; errors: number }
@@ -46,6 +57,7 @@ type Props = {
   term: string
   indexed: boolean
   go: (path: string) => void
+  openTab: (path: string) => void
   pick: () => void
   notify: Notify
   hidden: boolean
@@ -57,6 +69,10 @@ type Props = {
   filter: string
   setFilter: (s: string) => void
   version: number
+  bumpVersion: () => void
+  clipboard: ClipboardState | null
+  setClipboard: (c: ClipboardState | null | ((current: ClipboardState | null) => ClipboardState | null)) => void
+  onStartDrag: (payload: DragPayload) => void
 }
 const labels: Record<string, string> = { name: '名称', kind: '类型', bytes: '大小', mtime: '修改时间' }
 const modes = {
@@ -64,8 +80,9 @@ const modes = {
   list: ['列表', List],
   gallery: ['图库 · 仅图片', GalleryHorizontal],
 } as const
+
 export default function Browser(p: Props) {
-  const { path, term, indexed, notify } = p
+  const { path, term, indexed, notify, clipboard, setClipboard } = p
   const [mode, view] = usePref<keyof typeof modes>('view', 'grid')
   const [sort, setSort] = usePref('sort', 'name'),
     [desc, setDesc] = usePref('desc', false)
@@ -74,6 +91,24 @@ export default function Browser(p: Props) {
   const [revision, refresh] = useState(0)
   const [naming, rename] = useState<Item | 'new' | null>(null),
     [saving, save] = useState(false)
+
+  const [selectedSet, setSelectedSet] = useState<Set<number>>(() => new Set()),
+    [anchor, setAnchor] = useState(-1),
+    [activeIdx, setActiveIdx] = useState(-1)
+  const [show, preview] = useState(false)
+  const [ctx, menu] = useState<{ x: number; y: number; file: Item } | null>(null)
+  const [hover, over] = useState<{ x: number; y: number; file: Item } | null>(null)
+  const [dropOver, setDropOver] = useState(false)
+  const [conflicts, setConflicts] = useState<{
+    sources: string[]
+    destDir: string
+    kind: 'copy' | 'move'
+    items: ConflictItem[]
+  } | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false),
+    [historyItems, setHistoryItems] = useState<OpRecord[]>([])
+  const [deleteConfirm, setDeleteConfirm] = useState<Item[] | null>(null)
+
   async function submit(name: string) {
     if (!naming || saving) return
     save(true)
@@ -82,17 +117,19 @@ export default function Browser(p: Props) {
       await api('name_entry', { path: create ? path : naming.path, name, create })
       rename(null)
       refresh((n) => n + 1)
+      p.bumpVersion()
       if (create) {
         p.reset()
         if (mode === 'gallery') view('grid')
       }
-      notify(create ? '文件夹已创建' : '已重命名，已索引目录可重新扫描以更新记录')
+      notify(create ? '文件夹已创建' : '已重命名，已索引目录已同步')
     } catch (err) {
       notify(String(err))
     } finally {
       save(false)
     }
   }
+
   const filter = mode === 'gallery' ? 'image' : p.filter
   const query = {
     path,
@@ -107,11 +144,7 @@ export default function Browser(p: Props) {
   const key = JSON.stringify(query)
   const [chunks, put] = useState<Map<number, Chunk>>(new Map())
   const [error, fail] = useState('')
-  const [pos, scroll] = useState(0),
-    [selected, select] = useState(-1),
-    [show, preview] = useState(false)
-  const [ctx, menu] = useState<{ x: number; y: number; file: Item } | null>(null)
-  const [hover, over] = useState<{ x: number; y: number; file: Item } | null>(null)
+  const [pos, scroll] = useState(0)
   const timer = useRef(0),
     generation = useRef(0),
     waiting = useRef(new Set<number>())
@@ -127,7 +160,70 @@ export default function Browser(p: Props) {
   const start = Math.max(0, Math.floor(pos / height) - 1) * columns,
     end = Math.min(total, (Math.ceil((pos + box.height) / height) + 1) * columns)
   const at = (index: number) => chunks.get(Math.floor(index / 120))?.items[index % 120]
-  const file = at(selected)
+  const file = at(activeIdx)
+
+  const selectedItems = (): Item[] => {
+    const indices = [...selectedSet].sort((a, b) => a - b)
+    const resolved = indices.map(at)
+    if (indices.length) return resolved.every((x): x is Item => !!x) ? resolved : []
+    return file ? [file] : []
+  }
+
+  async function resolveSelection(): Promise<Item[] | null> {
+    const indices = [...selectedSet].sort((a, b) => a - b)
+    if (indices.length > 5000) { notify('一次最多操作 5000 项，请缩小选择范围。'); return null }
+    const token = generation.current
+    const pages = [...new Set(indices.map((i) => Math.floor(i / 120)))].filter((n) => !chunks.has(n))
+    try {
+      const loaded: Chunk[] = []
+      for (const page of pages) {
+        if (generation.current !== token) return null
+        loaded.push(await api<Chunk>('browse', { query: { ...query, offset: page * 120 } }))
+      }
+      if (generation.current !== token) return null
+      const pageMap = new Map(pages.map((page, i) => [page, loaded[i]]))
+      const items = indices.map((i) => (chunks.get(Math.floor(i / 120)) || pageMap.get(Math.floor(i / 120)))?.items[i % 120])
+      if (items.some((item) => !item)) { notify('所选项目未能完整加载，操作已取消。'); return null }
+      return items as Item[]
+    } catch (e) { notify(`无法读取完整选择，操作已取消：${String(e)}`); return null }
+  }
+
+  function clearSelection() {
+    setSelectedSet(new Set())
+    setAnchor(-1)
+    setActiveIdx(-1)
+  }
+
+  function selectSingle(idx: number) {
+    setSelectedSet(idx >= 0 ? new Set([idx]) : new Set())
+    setAnchor(idx)
+    setActiveIdx(idx)
+  }
+
+  function handleEntryClick(e: React.MouseEvent, idx: number) {
+    leave()
+    if (e.shiftKey && anchor >= 0) {
+      const lo = Math.min(anchor, idx)
+      const hi = Math.max(anchor, idx)
+      const next = e.ctrlKey ? new Set(selectedSet) : new Set<number>()
+      if (hi - lo + 1 > 5000) { notify('一次最多选择 5000 项。'); return }
+      for (let i = lo; i <= hi; i++) next.add(i)
+      setSelectedSet(next)
+      setActiveIdx(idx)
+      return
+    }
+    if (e.ctrlKey) {
+      const next = new Set(selectedSet)
+      if (next.has(idx)) next.delete(idx)
+      else next.add(idx)
+      setSelectedSet(next)
+      setAnchor(idx)
+      setActiveIdx(next.has(idx) ? idx : [...next][next.size - 1] ?? -1)
+      return
+    }
+    selectSingle(idx)
+  }
+
   function load(page: number) {
     if (page < 0 || chunks.has(page) || waiting.current.has(page)) return
     const token = generation.current
@@ -139,7 +235,7 @@ export default function Browser(p: Props) {
           const map = new Map(prev)
           if (map.size >= 8) {
             const old = [...map.keys()]
-              .filter((i) => i !== 0 && i !== Math.floor(selected / 120))
+              .filter((i) => i !== 0 && i !== Math.floor(Math.max(0, activeIdx) / 120))
               .sort((a, b) => Math.abs(b - page) - Math.abs(a - page))[0]
             map.delete(old)
           }
@@ -154,16 +250,18 @@ export default function Browser(p: Props) {
         if (token === generation.current) waiting.current.delete(page)
       })
   }
+
   function leave() {
     clearTimeout(timer.current)
     over(null)
   }
+
   useEffect(() => {
     generation.current++
     waiting.current = new Set()
     put(new Map())
     fail('')
-    select(-1)
+    clearSelection()
     preview(false)
     leave()
     menu(null)
@@ -174,6 +272,7 @@ export default function Browser(p: Props) {
       clearTimeout(timer.current)
     }
   }, [key])
+
   useEffect(() => {
     if (error) return
     if (!first) {
@@ -181,37 +280,139 @@ export default function Browser(p: Props) {
       return
     }
     for (let page = Math.floor(start / 120); page <= Math.floor((end - 1) / 120); page++) load(page)
-    if (selected >= 0) load(Math.floor(selected / 120))
-  }, [first, start, end, selected, key, error])
+    if (activeIdx >= 0) load(Math.floor(activeIdx / 120))
+  }, [first, start, end, activeIdx, key, error])
+
   useEffect(() => {
     if (!ctx) return
     const close = () => menu(null)
     window.addEventListener('pointerdown', close)
     return () => window.removeEventListener('pointerdown', close)
   }, [ctx])
+
+  // External OS drag-and-drop into current folder.
+  useEffect(() => {
+    if (indexed) return
+    let unlisten: (() => void) | undefined
+    let disposed = false
+    getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          setDropOver(true)
+        } else if (event.payload.type === 'leave') {
+          setDropOver(false)
+        } else if (event.payload.type === 'drop') {
+          setDropOver(false)
+          const paths = event.payload.paths || []
+          if (!disposed && paths.length) {
+            void runFileTransfer(paths, path, 'copy')
+          }
+        }
+      })
+      .then((fn) => (disposed ? fn() : (unlisten = fn)))
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [path, indexed])
+
   function focus(idx: number) {
     if (idx < 0 || idx >= total) return
-    select(idx)
+    selectSingle(idx)
     leave()
     const top = Math.floor(idx / columns) * height
     if (top < pos) box.el?.scrollTo(0, top)
     else if (top + height > pos + box.height) box.el?.scrollTo(0, top + height - box.height)
   }
+
   function open(item: Item, i: number) {
     leave()
     if (item.kind === 'folder') {
       p.go(item.path)
       return
     }
-    select(i)
+    selectSingle(i)
     preview(true)
     menu(null)
   }
+
   function step(dir: number) {
-    let i = selected + dir
+    let i = activeIdx + dir
     while (i >= 0 && i < total && at(i)?.kind === 'folder') i += dir
     if (i >= 0 && i < total) focus(i)
   }
+
+  async function runFileTransfer(sources: string[], destDir: string, kind: 'copy' | 'move') {
+    try {
+      const found = await api<ConflictItem[]>('check_conflicts', { sources, destDir })
+      if (found.length) {
+        setConflicts({ sources, destDir, kind, items: found })
+      } else {
+        await startFileTransfer(sources, destDir, kind, 'rename')
+      }
+    } catch (err) {
+      notify(String(err))
+    }
+  }
+
+  async function startFileTransfer(sources: string[], destDir: string, kind: 'copy' | 'move', conflict: 'skip' | 'rename') {
+    await api<string>('start_file_op', { req: { kind, sources, dest_dir: destDir, conflict } })
+  }
+
+  async function copyOrCut(modeChoice: 'copy' | 'cut', supplied?: Item[]) {
+    const items = supplied || await resolveSelection()
+    if (!items?.length) return
+    setClipboard({ mode: modeChoice, items })
+    notify((modeChoice === 'cut' ? '已剪切 ' : '已复制 ') + items.length + ' 项')
+  }
+
+  async function pasteHere(destDir = path) {
+    if (indexed || !clipboard?.items.length) return
+    const sources = clipboard.items.map((it) => it.path)
+    const kind = clipboard.mode === 'cut' ? 'move' : 'copy'
+    await runFileTransfer(sources, destDir, kind)
+  }
+
+  async function trashSelected(explicit?: Item[]) {
+    const items = explicit || selectedItems()
+    if (!items.length) return
+    try {
+      const rec = await api<OpRecord>('trash_items', { paths: items.map((i) => i.path) })
+      clearSelection()
+      refresh((n) => n + 1)
+      p.bumpVersion()
+      notify(rec.summary)
+    } catch (err) {
+      notify(String(err))
+    }
+  }
+
+  async function requestTrash(explicit?: Item[]) {
+    const items = explicit || await resolveSelection()
+    if (items?.length) setDeleteConfirm(items)
+  }
+
+  async function undoLast(id?: string) {
+    try {
+      const rec = await api<OpRecord>('undo_op', { id: id ?? null })
+      refresh((n) => n + 1)
+      p.bumpVersion()
+      if (historyOpen) {
+        api<OpRecord[]>('op_history').then(setHistoryItems).catch(() => {})
+      }
+      notify('已撤销：' + rec.summary)
+    } catch (err) {
+      notify(String(err))
+    }
+  }
+
+  function openHistory() {
+    setHistoryOpen(true)
+    api<OpRecord[]>('op_history')
+      .then(setHistoryItems)
+      .catch((e) => notify(String(e)))
+  }
+
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
       if (e.target instanceof HTMLInputElement || document.querySelector('.shade')) return
@@ -219,8 +420,47 @@ export default function Browser(p: Props) {
       if (e.key === 'Escape') {
         menu(null)
         if (!file) preview(false)
+        else if (!show) clearSelection()
       }
       if (show || e.altKey) return
+
+      if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        const cap = Math.min(total, 5000)
+        if (total > cap) notify('已选择前 5000 项，列表总数超出上限。')
+        const all = new Set<number>()
+        for (let i = 0; i < cap; i++) all.add(i)
+        setSelectedSet(all)
+        if (cap > 0 && activeIdx < 0) setActiveIdx(0)
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault()
+        void copyOrCut('copy')
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'x') {
+        e.preventDefault()
+        void copyOrCut('cut')
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'v') {
+        if (!indexed && clipboard?.items.length) {
+          e.preventDefault()
+          void pasteHere()
+        }
+        return
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        void undoLast()
+        return
+      }
+      if (e.key === 'Delete') {
+        e.preventDefault()
+        void requestTrash()
+        return
+      }
       if (!indexed && e.key === 'F2' && file) {
         e.preventDefault()
         leave()
@@ -238,7 +478,7 @@ export default function Browser(p: Props) {
       if (e.key === 'Enter' || e.key === ' ') {
         if (file) {
           e.preventDefault()
-          open(file, selected)
+          open(file, activeIdx)
         }
         return
       }
@@ -247,17 +487,18 @@ export default function Browser(p: Props) {
         ArrowRight: 1,
         ArrowUp: -columns,
         ArrowDown: columns,
-        Home: -selected,
-        End: total - 1 - selected,
+        Home: -Math.max(0, activeIdx),
+        End: total - 1 - Math.max(0, activeIdx),
       }
       if (e.key in delta) {
         e.preventDefault()
-        focus(selected < 0 ? 0 : Math.min(total - 1, Math.max(0, selected + delta[e.key])))
+        focus(activeIdx < 0 ? 0 : Math.min(total - 1, Math.max(0, activeIdx + delta[e.key])))
       }
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
   })
+
   function sorting(k: string) {
     if (sort === k) setDesc(!desc)
     else {
@@ -265,11 +506,13 @@ export default function Browser(p: Props) {
       setDesc(k === 'bytes' || k === 'mtime')
     }
   }
+
   const counts = first?.counts || {}
   const visible = Object.keys(kinds).filter((k) => indexed || !!counts[k] || filter === k)
   const shown = visible.slice(0, box.width < 760 ? 2 : 4)
   const rest = visible.slice(shown.length)
   const current = typeButton('')
+
   function typeButton(k: string) {
     return (
       <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => p.setFilter(k)}>
@@ -279,7 +522,12 @@ export default function Browser(p: Props) {
       </button>
     )
   }
+
   const direction = desc ? <ArrowDownWideNarrow /> : <ArrowUpNarrowWide />
+  const cutPaths = new Set(clipboard?.mode === 'cut' ? clipboard.items.map((x) => x.path) : [])
+  const selList = selectedItems()
+  const selBytes = selList.reduce((acc, it) => acc + (it.kind === 'folder' ? 0 : it.bytes), 0)
+
   return (
     <>
       <div className="heading row">
@@ -297,6 +545,9 @@ export default function Browser(p: Props) {
           </button>
         )}
         <span className="space" />
+        <button className="icon" title="最近操作记录与撤销 (Ctrl+Z)" onClick={openHistory}>
+          <History />
+        </button>
         {!indexed && (
           <button className="icon" title="新建文件夹 Ctrl+Shift+N" onClick={() => rename('new')}>
             <FolderPlus />
@@ -333,6 +584,16 @@ export default function Browser(p: Props) {
           )}
         </div>
         <span className="space" />
+        {clipboard && !indexed && (
+          <button
+            className="flat"
+            title={`粘贴 ${clipboard.items.length} 项 (Ctrl+V)`}
+            onClick={() => pasteHere()}
+          >
+            <ClipboardPaste />
+            粘贴 ({clipboard.items.length})
+          </button>
+        )}
         <button title="刷新 F5" className="icon" onClick={() => refresh(revision + 1)}>
           <RefreshCw />
         </button>
@@ -390,7 +651,7 @@ export default function Browser(p: Props) {
         </button>
       </div>
       <div className="browserBody">
-        <section className="fileArea">
+        <section className={'fileArea ' + (dropOver ? 'dropOver' : '')}>
           {list && (
             <div className="listLine listHead">
               {['name', 'kind', 'bytes', 'mtime'].map((k) => (
@@ -410,7 +671,7 @@ export default function Browser(p: Props) {
               menu(null)
             }}
             onClick={(e) => {
-              if (e.target === e.currentTarget) select(-1)
+              if (e.target === e.currentTarget) clearSelection()
             }}
           >
             {error ? (
@@ -462,7 +723,7 @@ export default function Browser(p: Props) {
               <div
                 style={{ height: Math.ceil(total / columns) * height, position: 'relative' }}
                 onClick={(e) => {
-                  if (e.target === e.currentTarget) select(-1)
+                  if (e.target === e.currentTarget) clearSelection()
                 }}
               >
                 {Array.from({ length: Math.max(0, end - start) }, (_, n) => {
@@ -475,22 +736,53 @@ export default function Browser(p: Props) {
                     left: (i % columns) * (cell + gap),
                   }
                   if (!f) return <div className="skeleton" key={i} style={style} />
+                  const isSel = selectedSet.has(i)
+                  const isCut = cutPaths.has(f.path)
                   return (
                     <div
                       key={f.path}
                       style={style}
                       role="option"
-                      aria-selected={selected === i}
+                      aria-selected={isSel}
+                      data-drop-dir={f.kind === 'folder' ? f.path : undefined}
                       className={
                         'entry ' +
                         (list ? 'listLine' : gallery ? 'gallery' : 'grid') +
-                        (selected === i ? ' selected' : '')
+                        (isSel ? ' selected' : '') +
+                        (isCut ? ' cutting' : '')
                       }
-                      onClick={() => {
-                        select(i)
-                        leave()
-                      }}
+                      onClick={(e) => handleEntryClick(e, i)}
                       onDoubleClick={() => open(f, i)}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || indexed) return
+                        const sx = e.clientX,
+                          sy = e.clientY
+                        const dragItems = selectedSet.has(i) ? selectedItems() : [f]
+                        const onMove = (ev: PointerEvent) => {
+                          if (!(ev.buttons & 1)) return cleanup()
+                          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+                            cleanup()
+                            leave()
+                            if (!dragItems.length) { notify('所选项目尚未完整加载，无法拖动。'); return }
+                            p.onStartDrag({
+                              items: dragItems,
+                              x: ev.clientX,
+                              y: ev.clientY,
+                              copy: ev.ctrlKey,
+                            })
+                          }
+                        }
+                        const cleanup = () => {
+                          window.removeEventListener('pointermove', onMove)
+                          window.removeEventListener('pointerup', cleanup)
+                          window.removeEventListener('pointercancel', cleanup)
+                          window.removeEventListener('blur', cleanup)
+                        }
+                        window.addEventListener('pointermove', onMove)
+                        window.addEventListener('pointerup', cleanup, { once: true })
+                        window.addEventListener('pointercancel', cleanup, { once: true })
+                        window.addEventListener('blur', cleanup, { once: true })
+                      }}
                       onMouseEnter={(e) => {
                         if (pane || !p.hover || show || ctx || !['image', 'video'].includes(f.kind)) return
                         const r = e.currentTarget.getBoundingClientRect()
@@ -508,10 +800,10 @@ export default function Browser(p: Props) {
                       onContextMenu={(e) => {
                         e.preventDefault()
                         leave()
-                        select(i)
+                        if (!selectedSet.has(i)) selectSingle(i)
                         menu({
                           x: Math.min(e.clientX, innerWidth - 216),
-                          y: Math.min(e.clientY, innerHeight - 260),
+                          y: Math.min(e.clientY, innerHeight - 360),
                           file: f,
                         })
                       }}
@@ -560,7 +852,7 @@ export default function Browser(p: Props) {
             key={file ? file.path + '|' + file.mtime : 'empty'}
             file={file}
             suspended={show}
-            open={() => file && open(file, selected)}
+            open={() => file && open(file, activeIdx)}
             close={() => setPane(false)}
             notify={notify}
           />
@@ -568,11 +860,11 @@ export default function Browser(p: Props) {
       </div>
       <footer className="row">
         <span>
-          {selected >= 0 && file
-            ? '已选中 1 项' + (file.kind !== 'folder' ? '  ·  ' + format(file.bytes) : '')
+          {selectedSet.size > 0
+            ? `已选中 ${selectedSet.size} 项` + (selBytes > 0 ? '  ·  ' + format(selBytes) : '')
             : indexed
               ? '正在浏览已索引的文件'
-              : '双击打开  ·  空格预览  ·  方向键切换'}
+              : 'Ctrl/Shift 多选  ·  拖拽移动（按 Ctrl 复制）  ·  Del 移至回收站'}
         </span>
         {!!first?.errors && <span>跳过 {first.errors} 项</span>}
         <span className="space" />
@@ -607,10 +899,16 @@ export default function Browser(p: Props) {
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => menu(null)}
         >
-          <button onClick={() => open(ctx.file, selected)}>
+          <button onClick={() => open(ctx.file, activeIdx)}>
             <Eye />
             {ctx.file.kind === 'folder' ? '打开文件夹' : '快速预览'}
           </button>
+          {ctx.file.kind === 'folder' && (
+            <button onClick={() => p.openTab(ctx.file.path)}>
+              <ExternalLink />
+              在新标签页中打开
+            </button>
+          )}
           {ctx.file.kind === 'folder' ? (
             <>
               <button onClick={() => p.pin(ctx.file.path)}>
@@ -635,12 +933,31 @@ export default function Browser(p: Props) {
             在侧栏预览
           </button>
           <hr />
+          <button onClick={() => copyOrCut('copy')}>
+            <Copy />
+            复制 ({selectedSet.size || 1})
+          </button>
+          <button onClick={() => copyOrCut('cut')}>
+            <Scissors />
+            剪切 ({selectedSet.size || 1})
+          </button>
+          {!indexed && clipboard && (
+            <button onClick={() => pasteHere(ctx.file.kind === 'folder' ? ctx.file.path : path)}>
+              <ClipboardPaste />
+              {ctx.file.kind === 'folder' ? '粘贴到此文件夹' : '粘贴到当前目录'}
+            </button>
+          )}
           {!indexed && (
             <button onClick={() => rename(ctx.file)}>
               <Pencil />
               重命名
             </button>
           )}
+          <button onClick={() => requestTrash()}>
+            <Trash2 />
+            移至回收站
+          </button>
+          <hr />
           <button onClick={() => copy(ctx.file.path, notify)}>
             <Copy />
             复制路径
@@ -686,13 +1003,102 @@ export default function Browser(p: Props) {
           </form>
         </Dialog>
       )}
+      {conflicts && (
+        <Dialog title="目标位置存在同名项目" close={() => setConflicts(null)}>
+          <p>
+            准备{conflicts.kind === 'move' ? '移动' : '复制'}到 {conflicts.destDir}，发现{' '}
+            {conflicts.items.length} 个同名冲突：
+          </p>
+          <div className="conflictList">
+            {conflicts.items.map((c) => (
+              <div className="row" key={c.dst}>
+                <b className="ellipsis space">{c.name}</b>
+                <small>{c.is_dir ? '文件夹' : format(c.src_bytes)}</small>
+              </div>
+            ))}
+          </div>
+          <div className="row end">
+            <button className="outline" onClick={() => setConflicts(null)}>
+              取消
+            </button>
+            <button
+              className="outline"
+              onClick={() => {
+                const c = conflicts
+                setConflicts(null)
+                void startFileTransfer(c.sources, c.destDir, c.kind, 'skip').catch((e) => notify(String(e)))
+              }}
+            >
+              跳过冲突
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                const c = conflicts
+                setConflicts(null)
+                void startFileTransfer(c.sources, c.destDir, c.kind, 'rename').catch((e) => notify(String(e)))
+              }}
+            >
+              自动重命名保留
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {deleteConfirm && (
+        <Dialog title="移至回收站" close={() => setDeleteConfirm(null)}>
+          <p>确定将选中的 {deleteConfirm.length} 项移至 Windows 回收站吗？</p>
+          <div className="row end">
+            <button className="outline" onClick={() => setDeleteConfirm(null)}>取消</button>
+            <button className="primary" onClick={() => { const items = deleteConfirm; setDeleteConfirm(null); void trashSelected(items) }}>移至回收站</button>
+          </div>
+        </Dialog>
+      )}
+      {historyOpen && (
+        <Dialog title="最近文件操作记录" close={() => setHistoryOpen(false)}>
+          <div className="row" style={{ marginTop: 10, marginBottom: 8 }}>
+            <small>支持撤销复制、移动、重命名与新建目录；已删除项目可在回收站中还原。</small>
+            <span className="space" />
+            <button
+              className="outline"
+              onClick={() => api('open_recycle_bin').catch((e) => notify(String(e)))}
+            >
+              <Trash2 />
+              打开回收站
+            </button>
+          </div>
+          <div className="resultScroll">
+            {!historyItems.length ? (
+              <p>本次会话尚无文件操作记录。</p>
+            ) : (
+              historyItems.map((rec) => (
+                <div className="historyRow row" key={rec.id}>
+                  <div className="space">
+                    <b className="ellipsis">{rec.summary}</b>
+                    <small>{rec.note || date(rec.timestamp)}</small>
+                  </div>
+                  {rec.undone ? (
+                    <span className="tag">已撤销</span>
+                  ) : rec.reversible && rec.status === 'done' ? (
+                    <button className="outline" onClick={() => void undoLast(rec.id)}>
+                      <Undo2 />
+                      撤销
+                    </button>
+                  ) : (
+                    <span className="tag">{rec.kind === 'trash' ? '回收站' : rec.status}</span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </Dialog>
+      )}
       {show && file && file.kind !== 'folder' && (
         <Viewer
           key={file.path}
           file={file}
           close={() => preview(false)}
-          prev={selected > 0 && at(selected - 1)?.kind !== 'folder' ? () => step(-1) : undefined}
-          next={selected < total - 1 ? () => step(1) : undefined}
+          prev={activeIdx > 0 && at(activeIdx - 1)?.kind !== 'folder' ? () => step(-1) : undefined}
+          next={activeIdx < total - 1 ? () => step(1) : undefined}
           notify={notify}
         />
       )}
