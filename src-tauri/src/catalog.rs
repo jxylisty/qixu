@@ -356,6 +356,8 @@ pub struct Snapshot {
 }
 #[derive(Deserialize)]
 pub struct Query {
+    #[serde(default)]
+    panel: usize,
     path: String,
     term: String,
     filter: String,
@@ -390,31 +392,37 @@ pub fn browse(e: &Engine, q: Query) -> Result<Value> {
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(json!({"path":q.path,"count":count,"items":items,"counts":{},"errors":0}));
     }
-    let key = format!("{}:{}:{}", q.path, q.hidden, q.revision);
-    let mut snap = e.snapshot.lock().unwrap();
+    let deep = archive::split(&q.path).is_some() && !term.is_empty();
+    let key = format!("{}:{}:{}:{deep}", q.path, q.hidden, q.revision);
+    let mut snap = e.snapshot[q.panel.min(1)].lock().unwrap();
     if snap.key != key {
-        let p = folder(&q.path)?;
         let mut next = Snapshot {
             key,
-            path: path_string(&p),
+            path: q.path.clone(),
             ..Default::default()
         };
-        for entry in fs::read_dir(p)? {
-            let Ok(d) = entry else {
-                next.errors += 1;
-                continue;
-            };
-            let Ok(m) = d.metadata() else {
-                next.errors += 1;
-                continue;
-            };
-            if !q.hidden
-                && (m.file_attributes() & 6 != 0
-                    || d.file_name().to_string_lossy().starts_with('.'))
-            {
-                continue;
+        if let Some((zip, inner)) = archive::split(&q.path) {
+            next.items = archive::list(zip, inner, !term.is_empty(), q.hidden)?;
+        } else {
+            let p = folder(&q.path)?;
+            next.path = path_string(&p);
+            for entry in fs::read_dir(p)? {
+                let Ok(d) = entry else {
+                    next.errors += 1;
+                    continue;
+                };
+                let Ok(m) = d.metadata() else {
+                    next.errors += 1;
+                    continue;
+                };
+                if !q.hidden
+                    && (m.file_attributes() & 6 != 0
+                        || d.file_name().to_string_lossy().starts_with('.'))
+                {
+                    continue;
+                }
+                next.items.push(Item::new(&d.path(), &m));
             }
-            next.items.push(Item::new(&d.path(), &m));
         }
         *snap = next;
     }
@@ -589,7 +597,9 @@ pub fn report(e: &Engine, root: &str, section: &str, offset: i64) -> Result<Valu
 /// Publish both sides of a mutation in one transaction. Literal path boundaries
 /// avoid matching siblings containing SQL wildcard characters.
 pub fn sync_changes(e: &Engine, removed: &[PathBuf], added: &[PathBuf]) -> Result<()> {
-    *e.snapshot.lock().unwrap() = Default::default();
+    for snap in &e.snapshot {
+        *snap.lock().unwrap() = Default::default();
+    }
     if removed.is_empty() && added.is_empty() {
         return Ok(());
     }

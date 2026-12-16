@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom'
+import { ArchiveTools } from './archive'
+import { FolderCover } from './covers'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
@@ -29,6 +32,7 @@ import {
 } from 'lucide-react'
 import {
   api,
+  virtual,
   Dialog,
   Menu,
   usePref,
@@ -52,6 +56,15 @@ import { PreviewPane, Thumb, Viewer } from './preview'
 
 type Chunk = { path: string; count: number; counts: Record<string, number>; items: Item[]; errors: number }
 type Props = {
+  focused: boolean
+  split: boolean
+  panel: number
+  previewHost: HTMLDivElement | null
+  dualPreview: boolean
+  setDualPreview: (v: boolean) => void
+  covers: string
+  coverVersion: number
+  invalidateCovers: () => void
   path: string
   name: string
   term: string
@@ -86,8 +99,12 @@ export default function Browser(p: Props) {
   const [mode, view] = usePref<keyof typeof modes>('view', 'grid')
   const [sort, setSort] = usePref('sort', 'name'),
     [desc, setDesc] = usePref('desc', false)
-  const [pane, setPane] = usePref('previewPane', true),
-    [width, setWidth] = usePref('width', 185)
+  const archive = !indexed && virtual(path)
+  const [singlePreview, setSinglePreview] = usePref('previewPane', true)
+  const pane = p.split ? p.dualPreview : singlePreview
+  const setPane = p.split ? p.setDualPreview : setSinglePreview
+  const area = useRef<HTMLElement>(null)
+  const [width, setWidth] = usePref('width', 185)
   const [revision, refresh] = useState(0)
   const [naming, rename] = useState<Item | 'new' | null>(null),
     [saving, save] = useState(false)
@@ -132,6 +149,7 @@ export default function Browser(p: Props) {
 
   const filter = mode === 'gallery' ? 'image' : p.filter
   const query = {
+    panel: p.panel,
     path,
     term: useDelay(term, 160),
     indexed,
@@ -292,11 +310,17 @@ export default function Browser(p: Props) {
 
   // External OS drag-and-drop into current folder.
   useEffect(() => {
-    if (indexed) return
+    if (indexed || archive) return
     let unlisten: (() => void) | undefined
     let disposed = false
     getCurrentWindow()
       .onDragDropEvent((event) => {
+        if (disposed) return
+        if (event.payload.type !== 'leave' && p.split) {
+          const { x, y } = event.payload.position
+          const el = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)
+          if (!area.current?.closest('.filePanel')?.contains(el)) { setDropOver(false); return }
+        }
         if (event.payload.type === 'enter' || event.payload.type === 'over') {
           setDropOver(true)
         } else if (event.payload.type === 'leave') {
@@ -314,7 +338,7 @@ export default function Browser(p: Props) {
       disposed = true
       unlisten?.()
     }
-  }, [path, indexed])
+  }, [path, indexed, p.split])
 
   function focus(idx: number) {
     if (idx < 0 || idx >= total) return
@@ -327,6 +351,10 @@ export default function Browser(p: Props) {
 
   function open(item: Item, i: number) {
     leave()
+    if (item.ext === 'zip' && !virtual(item.path)) {
+      p.go(item.path + '!/')
+      return
+    }
     if (item.kind === 'folder') {
       p.go(item.path)
       return
@@ -367,7 +395,7 @@ export default function Browser(p: Props) {
   }
 
   async function pasteHere(destDir = path) {
-    if (indexed || !clipboard?.items.length) return
+    if (indexed || archive || !clipboard?.items.length) return
     const sources = clipboard.items.map((it) => it.path)
     const kind = clipboard.mode === 'cut' ? 'move' : 'copy'
     await runFileTransfer(sources, destDir, kind)
@@ -414,8 +442,15 @@ export default function Browser(p: Props) {
   }
 
   useEffect(() => {
+    if (!p.focused) return
     function keydown(e: KeyboardEvent) {
-      if (e.target instanceof HTMLInputElement || document.querySelector('.shade')) return
+      if (e.ctrlKey && e.shiftKey && ['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+      if (e.target instanceof HTMLInputElement || document.querySelector('.shade,.viewer')) return
+      if (archive && (['Delete', 'F2'].includes(e.key) || (e.ctrlKey && ['x', 'c', 'v', 'z', 'n'].includes(e.key.toLowerCase())))) {
+        e.preventDefault()
+        notify('ZIP 为只读，请使用「提取」')
+        return
+      }
       if (e.target instanceof HTMLMediaElement && e.key !== 'Escape') return
       if (e.key === 'Escape') {
         menu(null)
@@ -509,13 +544,13 @@ export default function Browser(p: Props) {
 
   const counts = first?.counts || {}
   const visible = Object.keys(kinds).filter((k) => indexed || !!counts[k] || filter === k)
-  const shown = visible.slice(0, box.width < 760 ? 2 : 4)
+  const shown = visible.slice(0, p.split ? 0 : box.width < 760 ? 2 : 4)
   const rest = visible.slice(shown.length)
   const current = typeButton('')
 
   function typeButton(k: string) {
     return (
-      <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => p.setFilter(k)}>
+      <button key={k} className={filter === k ? 'chosen' : ''} onClick={() => { if (gallery) view('grid'); p.setFilter(k) }}>
         {k && <i className="kindDot" style={{ background: kinds[k][2] }} />}
         {k ? kinds[k][0] : '全部'}
         {k && counts[k] != null && <small>{count(counts[k])}</small>}
@@ -528,6 +563,26 @@ export default function Browser(p: Props) {
   const selList = selectedItems()
   const selBytes = selList.reduce((acc, it) => acc + (it.kind === 'folder' ? 0 : it.bytes), 0)
 
+  const previewPane = pane && (!p.split || p.focused) && (
+          <PreviewPane
+            key={file ? file.path + '|' + file.mtime : 'empty'}
+            file={file}
+            suspended={show}
+            open={() => file && open(file, activeIdx)}
+            close={() => setPane(false)}
+            notify={notify}
+          />
+  )
+
+  async function setCover(file: Item, automatic: boolean) {
+    try {
+      if (await api<boolean>('set_folder_cover', { path: file.path, automatic })) {
+        p.invalidateCovers()
+        notify(automatic ? '已恢复自动封面' : p.covers === 'off' ? '封面已保存，当前展示已关闭' : '已设置封面')
+      }
+    } catch (e) { notify(String(e)) }
+  }
+
   return (
     <>
       <div className="heading row">
@@ -535,7 +590,7 @@ export default function Browser(p: Props) {
           {indexed ? '索引搜索' : p.name}
         </h1>
         {first && <span className="counter">{count(total)} 项</span>}
-        {!indexed && (
+        {!indexed && !archive && (
           <button
             className={'icon pin ' + (p.pinned ? 'starred' : '')}
             title={p.pinned ? '取消收藏' : '收藏当前文件夹'}
@@ -545,28 +600,34 @@ export default function Browser(p: Props) {
           </button>
         )}
         <span className="space" />
-        <button className="icon" title="最近操作记录与撤销 (Ctrl+Z)" onClick={openHistory}>
+        {archive && <ArchiveTools path={path} go={p.go} count={selectedSet.size} resolve={resolveSelection} notify={notify} />}
+        {!archive && <button className="icon" title="最近操作记录与撤销 (Ctrl+Z)" onClick={openHistory}>
           <History />
-        </button>
-        {!indexed && (
+        </button>}
+        {!indexed && !archive && (
           <button className="icon" title="新建文件夹 Ctrl+Shift+N" onClick={() => rename('new')}>
             <FolderPlus />
           </button>
         )}
-        {!indexed && (
-          <button className="outline" onClick={() => p.scan(path)}>
+        {!indexed && !archive && (
+          <button className="outline scanHere" title="扫描此处" onClick={() => p.scan(path)}>
             <ScanSearch />
-            扫描此处
+            <span>扫描此处</span>
           </button>
         )}
-        <button className="primary" onClick={p.pick}>
+        <button className="primary pickHere" title="打开文件夹" onClick={p.pick}>
           <FolderOpen />
-          打开文件夹
+          <span>打开文件夹</span>
         </button>
       </div>
       <div className="row tools">
         <div className="tabs">
-          {gallery ? (
+          {p.split ? (
+            <Menu title="类型筛选" label={gallery ? '图库' : filter ? kinds[filter][0] : '全部'}>
+              {current}
+              {visible.map(typeButton)}
+            </Menu>
+          ) : gallery ? (
             <span className="row">
               <ImageIcon size={16} />
               图片图库
@@ -584,24 +645,25 @@ export default function Browser(p: Props) {
           )}
         </div>
         <span className="space" />
-        {clipboard && !indexed && (
+        {clipboard && !indexed && !archive && (
           <button
             className="flat"
             title={`粘贴 ${clipboard.items.length} 项 (Ctrl+V)`}
             onClick={() => pasteHere()}
           >
             <ClipboardPaste />
-            粘贴 ({clipboard.items.length})
+            {!p.split && <span>粘贴 ({clipboard.items.length})</span>}
           </button>
         )}
         <button title="刷新 F5" className="icon" onClick={() => refresh(revision + 1)}>
           <RefreshCw />
         </button>
         <Menu
+          iconOnly={p.split} title="排序"
           label={
             <>
               {direction}
-              {labels[sort]}
+              {!p.split && labels[sort]}
             </>
           }
         >
@@ -651,7 +713,7 @@ export default function Browser(p: Props) {
         </button>
       </div>
       <div className="browserBody">
-        <section className={'fileArea ' + (dropOver ? 'dropOver' : '')}>
+        <section ref={area} data-drop-dir={!indexed && !archive && p.split ? path : undefined} className={'fileArea ' + (dropOver ? 'dropOver' : '')}>
           {list && (
             <div className="listLine listHead">
               {['name', 'kind', 'bytes', 'mtime'].map((k) => (
@@ -677,7 +739,7 @@ export default function Browser(p: Props) {
             {error ? (
               <div className="empty">
                 <FolderSearch />
-                <h3>无法读取目录</h3>
+                <h3>{archive ? '无法读取 ZIP' : '无法读取目录'}</h3>
                 <p>{error}</p>
                 <button className="outline" onClick={p.pick}>
                   选择其他文件夹
@@ -744,7 +806,7 @@ export default function Browser(p: Props) {
                       style={style}
                       role="option"
                       aria-selected={isSel}
-                      data-drop-dir={f.kind === 'folder' ? f.path : undefined}
+                      data-drop-dir={!archive && f.kind === 'folder' ? f.path : undefined}
                       className={
                         'entry ' +
                         (list ? 'listLine' : gallery ? 'gallery' : 'grid') +
@@ -754,7 +816,7 @@ export default function Browser(p: Props) {
                       onClick={(e) => handleEntryClick(e, i)}
                       onDoubleClick={() => open(f, i)}
                       onPointerDown={(e) => {
-                        if (e.button !== 0 || indexed) return
+                        if (e.button !== 0 || indexed || archive) return
                         const sx = e.clientX,
                           sy = e.clientY
                         const dragItems = selectedSet.has(i) ? selectedItems() : [f]
@@ -763,9 +825,10 @@ export default function Browser(p: Props) {
                           if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
                             cleanup()
                             leave()
-                            if (!dragItems.length) { notify('所选项目尚未完整加载，无法拖动。'); return }
                             p.onStartDrag({
-                              items: dragItems,
+                              items: dragItems.length ? dragItems : [f],
+                              count: dragItems.length || selectedSet.size,
+                              pending: dragItems.length ? undefined : resolveSelection(),
                               x: ev.clientX,
                               y: ev.clientY,
                               copy: ev.ctrlKey,
@@ -803,18 +866,20 @@ export default function Browser(p: Props) {
                         if (!selectedSet.has(i)) selectSingle(i)
                         menu({
                           x: Math.min(e.clientX, innerWidth - 216),
-                          y: Math.min(e.clientY, innerHeight - 360),
+                          y: Math.max(5, Math.min(e.clientY, innerHeight - 500)),
                           file: f,
                         })
                       }}
                     >
                       <div className={'thumb ' + f.kind}>
-                        <Thumb file={f} small={list} />
+                        {f.kind === 'folder' && !archive && p.covers !== 'off'
+                          ? <FolderCover file={f} small={list} style={p.covers} revision={p.coverVersion} />
+                          : <Thumb file={f} small={list} />}
                       </div>
                       <div className="fileName" title={f.path}>
                         <div className="ellipsis">{f.name}</div>
-                        {(indexed || gallery) && (
-                          <small className="ellipsis">{indexed ? f.path : format(f.bytes)}</small>
+                        {(indexed || gallery || (archive && term)) && (
+                          <small className="ellipsis">{indexed || archive ? f.path : format(f.bytes)}</small>
                         )}
                       </div>
                       {list ? (
@@ -832,7 +897,7 @@ export default function Browser(p: Props) {
                         </>
                       ) : (
                         !gallery &&
-                        !indexed && (
+                        !indexed && !(archive && term) && (
                           <div className="fileMeta">
                             {f.kind === 'folder'
                               ? '文件夹'
@@ -847,16 +912,7 @@ export default function Browser(p: Props) {
             )}
           </div>
         </section>
-        {pane && (
-          <PreviewPane
-            key={file ? file.path + '|' + file.mtime : 'empty'}
-            file={file}
-            suspended={show}
-            open={() => file && open(file, activeIdx)}
-            close={() => setPane(false)}
-            notify={notify}
-          />
-        )}
+        {p.split ? (p.previewHost && createPortal(previewPane, p.previewHost)) : previewPane}
       </div>
       <footer className="row">
         <span>
@@ -864,7 +920,7 @@ export default function Browser(p: Props) {
             ? `已选中 ${selectedSet.size} 项` + (selBytes > 0 ? '  ·  ' + format(selBytes) : '')
             : indexed
               ? '正在浏览已索引的文件'
-              : 'Ctrl/Shift 多选  ·  拖拽移动（按 Ctrl 复制）  ·  Del 移至回收站'}
+              : archive ? 'ZIP · 只读' : p.split ? '拖动移动 · Ctrl 复制' : 'Ctrl/Shift 多选  ·  拖拽移动（按 Ctrl 复制）  ·  Del 移至回收站'}
         </span>
         {!!first?.errors && <span>跳过 {first.errors} 项</span>}
         <span className="space" />
@@ -901,7 +957,7 @@ export default function Browser(p: Props) {
         >
           <button onClick={() => open(ctx.file, activeIdx)}>
             <Eye />
-            {ctx.file.kind === 'folder' ? '打开文件夹' : '快速预览'}
+            {ctx.file.kind === 'folder' ? '打开文件夹' : !archive && ctx.file.ext === 'zip' ? '浏览 ZIP' : '快速预览'}
           </button>
           {ctx.file.kind === 'folder' && (
             <button onClick={() => p.openTab(ctx.file.path)}>
@@ -909,8 +965,11 @@ export default function Browser(p: Props) {
               在新标签页中打开
             </button>
           )}
+          {!archive && <>
           {ctx.file.kind === 'folder' ? (
             <>
+              <button onClick={() => setCover(ctx.file, false)}><ImageIcon />选择封面图片</button>
+              <button onClick={() => setCover(ctx.file, true)}><RefreshCw />恢复自动封面</button>
               <button onClick={() => p.pin(ctx.file.path)}>
                 <Star />
                 切换收藏
@@ -928,11 +987,13 @@ export default function Browser(p: Props) {
               </button>
             )
           )}
+          </>}
           <button onClick={() => setPane(true)}>
             <PanelRight />
             在侧栏预览
           </button>
           <hr />
+          {!archive && <>
           <button onClick={() => copyOrCut('copy')}>
             <Copy />
             复制 ({selectedSet.size || 1})
@@ -947,7 +1008,7 @@ export default function Browser(p: Props) {
               {ctx.file.kind === 'folder' ? '粘贴到此文件夹' : '粘贴到当前目录'}
             </button>
           )}
-          {!indexed && (
+          {!indexed && !archive && (
             <button onClick={() => rename(ctx.file)}>
               <Pencil />
               重命名
@@ -958,14 +1019,15 @@ export default function Browser(p: Props) {
             移至回收站
           </button>
           <hr />
+          </>}
           <button onClick={() => copy(ctx.file.path, notify)}>
             <Copy />
             复制路径
           </button>
-          <button onClick={() => launch(ctx.file.path, true, notify)}>
+          {!archive && <button onClick={() => launch(ctx.file.path, true, notify)}>
             <FolderSearch />
             在资源管理器中显示
-          </button>
+          </button>}
         </div>
       )}
       {naming && (

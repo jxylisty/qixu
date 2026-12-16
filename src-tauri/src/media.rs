@@ -53,7 +53,12 @@ pub fn ffmpeg() -> Option<&'static PathBuf> {
     .as_ref()
 }
 pub fn decode(path: &Path) -> Result<DynamicImage> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    decode_reader(ImageReader::open(path)?.with_guessed_format()?)
+}
+
+fn decode_reader<R: std::io::BufRead + std::io::Seek>(
+    mut reader: ImageReader<R>,
+) -> Result<DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(240 * 1024 * 1024);
     reader.limits(limits);
@@ -67,6 +72,19 @@ pub fn decode(path: &Path) -> Result<DynamicImage> {
         img.apply_orientation(o)
     }
     Ok(img)
+}
+pub fn archive_image(data: Vec<u8>, mode: &str) -> Result<Vec<u8>> {
+    let image = decode_reader(ImageReader::new(Cursor::new(data)).with_guessed_format()?)?;
+    let size = match mode {
+        "full" => 4096,
+        "hover" => 1280,
+        _ => 480,
+    };
+    let mut out = Cursor::new(Vec::new());
+    image
+        .thumbnail(size.min(image.width()), size.min(image.height()))
+        .write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
 }
 fn frame(path: &Path, target: &Path, side: u32, video: bool) -> Result<Vec<u8>> {
     let Some(exe) = ffmpeg() else {
@@ -247,7 +265,14 @@ pub async fn preview(engine: State<'_, Shared>, path: String, mode: String) -> R
     let e = engine.inner().clone();
     let _permit = e.media.acquire().await.map_err(|err| err.to_string())?;
     let app = e.clone();
-    work(move || Ok(Response::new(load(&app, local(&path)?, &mode)?))).await
+    work(move || {
+        let bytes = match archive::split(&path) {
+            Some((raw, inner)) => archive::preview(raw, inner, &mode)?,
+            None => load(&app, local(&path)?, &mode)?,
+        };
+        Ok(Response::new(bytes))
+    })
+    .await
 }
 #[tauri::command]
 pub async fn stream(app: tauri::AppHandle, path: String) -> Reply<String> {

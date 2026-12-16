@@ -1,6 +1,7 @@
 # Qixu 开发状态记录（DEVELOPMENT-STATUS）
 
-- **当前分支**：`feature/digital-asset-engine`
+- **0.3 开发分支** feature/visual-file-workspace，详见[工作台交付与验收](VISUAL-WORKSPACE.md)。
+- **下列记录对应的引擎分支**：`feature/digital-asset-engine`
 - **稳定基线**：`main`（`322fe07`）
 - **当前 Schema 版本**：`PRAGMA user_version = 3`
 
@@ -17,7 +18,7 @@
 
 ---
 
-## 本轮验证结果（已实测）
+## 数字资产引擎基线验证记录
 
 - **Rust 回归测试**（`cargo test --release -j 1 --bin qixu scan_tests`）：**17/17 通过**（P0 原子扫描与异常隔离 8 项 + P1 项目考古 5 项 + P2 软件足迹关联 1 项 + P3 空间价值与快照增长对比 1 项 + P4 治理计划与隔离还原往返 1 项 + P5 四层拓扑图 1 项）。
 - **前端类型检查与构建**（`tsc --noEmit && vite build`）：**退出码 0**。

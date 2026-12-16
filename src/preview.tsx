@@ -14,7 +14,7 @@ import {
   LoaderCircle,
   Copy,
 } from 'lucide-react'
-import { api, Icon, type Item, format, date, launch, type Notify, kinds, copy } from './core'
+import { api, Icon, type Item, format, date, launch, type Notify, kinds, copy, virtual } from './core'
 import { EmptyPreviewIcon } from './icons'
 const Pdf = lazy(() => import('./pdf'))
 const Markdown = lazy(() => import('./markdown'))
@@ -115,7 +115,7 @@ export function Thumb({
   small?: boolean
   mode?: string
 }) {
-  const media = ['image', 'video'].includes(file.kind)
+  const media = file.kind === 'image' || (file.kind === 'video' && !virtual(file.path))
   const data = useData(file, media ? mode : '')
   const [bad, fail] = useState(false)
   return (
@@ -154,7 +154,7 @@ export function PreviewPane({
     // Don't start a PDF worker or probe every image during a key repeat.
     const timer = window.setTimeout(() => {
       setReady(true)
-      if (file.kind === 'image' && file.ext !== 'svg') {
+      if (file.kind === 'image' && file.ext !== 'svg' && !virtual(file.path)) {
         api<[number, number]>('dimensions', { path: file.path })
           .then(([w, h]) => {
             if (active) measure(w + ' × ' + h)
@@ -223,6 +223,7 @@ export function PreviewPane({
                 <dd>{resolution}</dd>
               </>
             )}
+            {virtual(file.path) && file.note && <><dt>压缩</dt><dd>{file.note}</dd></>}
             <dt>修改时间</dt>
             <dd>{date(file.mtime)}</dd>
             <dt>完整路径</dt>
@@ -231,24 +232,24 @@ export function PreviewPane({
             </dd>
           </dl>
           <div className="paneActions row">
-            <button
+            {!virtual(file.path) && <button
               className="outline"
               onClick={() => launch(file.path, false, notify)}
               title="使用系统程序打开"
             >
               <ArrowUpRight />
               系统打开
-            </button>
+            </button>}
             <button className="icon" onClick={() => copy(file.path, notify)} title="复制路径">
               <Copy />
             </button>
-            <button
+            {!virtual(file.path) && <button
               className="icon"
               onClick={() => launch(file.path, true, notify)}
               title="在资源管理器中定位"
             >
               <FolderOpen />
-            </button>
+            </button>}
           </div>
         </>
       )}
@@ -383,7 +384,7 @@ function Content({
   const data = useData(file, mode, pane)
   const [bad, fail] = useState(false)
   const pan = useRef<{ x: number; y: number; l: number; t: number } | null>(null)
-  if (['video', 'audio'].includes(file.kind)) return <Player file={file} pane={pane} measure={measure} />
+  if (!virtual(file.path) && ['video', 'audio'].includes(file.kind)) return <Player file={file} pane={pane} measure={measure} />
   if (file.kind === 'folder') return <Icon file={file} size={80} />
   if (!mode || data?.error || bad)
     return (
@@ -473,11 +474,11 @@ export function Viewer({
         <b className="ellipsis">{file.name}</b>
         <span>{file.bytes >= 0 ? format(file.bytes) : ''}</span>
         <span className="space" data-tauri-drag-region />
-        <button className="flat" onClick={() => launch(file.path, true, notify)}>
+        {!virtual(file.path) && <button className="flat" onClick={() => launch(file.path, true, notify)}>
           <FolderOpen />
           定位
-        </button>
-        {['doc', 'audio', 'video', 'image'].includes(file.kind) && (
+        </button>}
+        {!virtual(file.path) && ['doc', 'audio', 'video', 'image'].includes(file.kind) && (
           <button className="flat" onClick={() => launch(file.path, false, notify)}>
             <ArrowUpRight />
             系统打开

@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
+mod compare;
+mod covers;
 mod assets_db;
 mod catalog;
 mod fileops;
@@ -45,7 +48,7 @@ struct Progress {
 struct Engine {
     db: PathBuf,
     cache: PathBuf,
-    snapshot: Mutex<catalog::Snapshot>,
+    snapshot: [Mutex<catalog::Snapshot>; 2],
     progress: Mutex<Progress>,
     stop: AtomicBool,
     media: Semaphore,
@@ -124,7 +127,11 @@ fn path_string(p: &Path) -> String {
 }
 fn local(s: &str) -> Result<PathBuf> {
     let p = Path::new(s);
-    if !p.is_absolute() || s.starts_with(['\\', '/']) || s[2..].contains(':') {
+    if archive::split(s).is_some()
+        || !p.is_absolute()
+        || s.starts_with(['\\', '/'])
+        || s[2..].contains(':')
+    {
         bail!("请输入本机磁盘的完整路径")
     }
     let p = dunce::canonicalize(p)?;
@@ -554,6 +561,12 @@ fn main() {
             cancel,
             scan_folder,
             forget,
+            compare::compare_dirs,
+            compare::compare_content,
+            covers::folder_cover,
+            covers::set_folder_cover,
+            archive::extract_zip,
+            archive::archive_folders,
             media::preview,
             media::dimensions,
             media::stream,

@@ -456,7 +456,14 @@ export type OpRecord = {
   note: string
 }
 export type ClipboardState = { mode: 'copy' | 'cut'; items: Item[] }
-export type DragPayload = { items: Item[]; x: number; y: number; copy: boolean }
+export type DragPayload = {
+  items: Item[]
+  pending?: Promise<Item[] | null>
+  count: number
+  x: number
+  y: number
+  copy: boolean
+}
 export const active = (p?: Progress) => ['walk', 'hash', 'images'].includes(p?.phase || '')
 export const kinds: Record<string, [string, typeof File, string]> = {
   folder: ['文件夹', Folder, '#d98a1f'],
@@ -498,18 +505,26 @@ export function date(v: number, short = false) {
   )
 }
 export const count = (n = 0) => n.toLocaleString('zh-CN')
-export const leaf = (p: string) => p.split('\\').filter(Boolean).pop() || p
+export const virtual = (p: string) => /\.zip!\//i.test(p)
+export const leaf = (p: string) => p.replace(/!\/$/, '').split(/[\\/]/).filter(Boolean).pop() || p
 export function parent(p: string) {
+  if (virtual(p)) {
+    if (p.endsWith('!/')) return parent(p.slice(0, -2))
+    const at = p.lastIndexOf('/')
+    return p.slice(0, at + (p[at - 1] === '!' ? 1 : 0))
+  }
   const i = p.lastIndexOf('\\')
   return i <= 2 ? p.slice(0, 3) : p.slice(0, i)
 }
-export const clean = (p: string) =>
-  p
-    .trim()
-    .replace(/^"|"$/g, '')
+export const clean = (p: string): string => {
+  const raw = p.trim().replace(/^"|"$/g, '')
+  const at = raw.search(/\.zip!\//i)
+  if (at >= 0) return clean(raw.slice(0, at + 4)) + '!/' + raw.slice(at + 6).replaceAll('\\', '/').replace(/\/+$/, '')
+  return raw
     .replaceAll('/', '\\')
     .replace(/^([a-zA-Z]:)\\?$/, '$1\\')
     .replace(/(.{3,})\\$/, '$1')
+}
 export function usePref<T>(key: string, defaultValue: T): [T, (v: T) => void] {
   const [value, set] = useState<T>(() => {
     try {
@@ -609,6 +624,7 @@ export function Dialog({
 }
 export type Notify = (msg: string) => void
 export function launch(path: string, reveal: boolean, notify: Notify) {
+  if (virtual(path)) return notify('请先提取文件')
   api('launch', { path, reveal }).catch((e) => notify(String(e)))
 }
 export function copy(path: string, notify: Notify) {

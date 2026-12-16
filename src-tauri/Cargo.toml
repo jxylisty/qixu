@@ -1,6 +1,6 @@
 [package]
 name = "qixu"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 build = "build.rs"
 
@@ -15,6 +15,9 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 dirs = "6"
 rfd = { version = "0.15", default-features = false }
 blake3 = "1"
+rawzip = "0.5.3"
+flate2 = "1"
+time = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff", "ico"] }
 image_hasher = "3"
 dunce = "1"

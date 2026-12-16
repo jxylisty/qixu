@@ -149,6 +149,9 @@ fn checked_meta(path: &Path) -> Result<fs::Metadata> {
     Ok(m)
 }
 pub fn source(raw: &str) -> Result<PathBuf> {
+    if archive::split(raw).is_some() {
+        bail!("请先提取文件")
+    }
     checked_meta(Path::new(raw))?;
     let path = local(raw)?;
     if path.parent().is_none() || path.file_name().is_none() {
@@ -372,7 +375,7 @@ fn transfer(
     }
     Ok(seal)
 }
-fn unique_dest_path(dest_dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+pub(crate) fn unique_dest_path(dest_dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     let candidate = dest_dir.join(name);
     if !candidate.exists() {
         return candidate;
@@ -761,4 +764,75 @@ pub async fn undo_op(engine: State<'_, Shared>, id: Option<String>) -> Reply<OpR
         Ok(slot.clone())
     })
     .await
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    fn fixture() -> (PathBuf, Shared) {
+        let base = std::env::temp_dir().join(format!("qixu_fileops_workspace_{}", now()));
+        fs::create_dir_all(base.join("cache")).unwrap();
+        let e = Engine::for_test(base.join("assets.sqlite3"), base.join("cache"));
+        catalog::init(&e).unwrap();
+        (base, e)
+    }
+
+    fn tx(e: &Shared) -> Transfer<'_> {
+        Transfer {
+            e,
+            app: None,
+            last: Instant::now(),
+            offset: 0,
+            bytes: 0,
+        }
+    }
+
+    #[test]
+    fn same_volume_batch_copy_and_move_preserve_content() {
+        let (base, e) = fixture();
+        let src = base.join("source");
+        let dst = base.join("destination");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("one.txt"), b"one").unwrap();
+        fs::write(src.join("two.txt"), b"two").unwrap();
+        let mut t = tx(&e);
+        for name in ["one.txt", "two.txt"] {
+            let from = src.join(name);
+            let to = dst.join(name);
+            let (seal, _) = fingerprint(&from, &e.op_stop, true).unwrap();
+            transfer(&from, &to, false, &seal, &mut t).unwrap();
+            assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
+        }
+        let from = dst.join("one.txt");
+        let to = src.join("moved.txt");
+        let (seal, _) = fingerprint(&from, &e.op_stop, true).unwrap();
+        transfer(&from, &to, true, &seal, &mut t).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"one");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn conflict_destination_is_uniquely_renamed_and_cancel_keeps_source() {
+        let (base, e) = fixture();
+        let src = base.join("source.txt");
+        let dst = base.join("destination");
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(&src, b"source").unwrap();
+        fs::write(dst.join("source.txt"), b"existing").unwrap();
+        let renamed = unique_dest_path(&dst, "source.txt", false);
+        assert_eq!(renamed.file_name().unwrap(), "source (2).txt");
+        let mut t = tx(&e);
+        let (seal, _) = fingerprint(&src, &e.op_stop, true).unwrap();
+        transfer(&src, &renamed, false, &seal, &mut t).unwrap();
+        assert_eq!(fs::read(&renamed).unwrap(), b"source");
+        e.op_stop.store(true, Ordering::Relaxed);
+        let cancelled = transfer(&src, &dst.join("cancelled.txt"), true, &seal, &mut t);
+        assert!(cancelled.is_err());
+        assert_eq!(fs::read(&src).unwrap(), b"source");
+        assert!(!dst.join("cancelled.txt").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
 }

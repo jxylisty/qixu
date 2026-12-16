@@ -1,0 +1,94 @@
+/* The two browsers share the title bar, sidebar, preview rail and transfer queue. */
+.workspace, .panelGroup, .filePanel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.workspace, .filePanel, .previewHost { display: flex; }
+.panelGroup { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.filePanel { flex-direction: column; }
+.workspaceActions { gap: 2px; }
+.split .filePanel {
+  --pad: 15px;
+  container: panel / inline-size;
+}
+.split .focused .tabBar { box-shadow: inset 0 -2px var(--mark); }
+.split .focused .tabItem.active { color: var(--accent); border-color: var(--mark); }
+.split .heading { gap: 5px; margin-top: 13px; margin-bottom: 4px; }
+.split .heading h1 { font-size: 18px; min-width: 0; }
+.split .heading .counter { margin: 0; font-size: 12px; }
+.split .heading .pin { margin-top: 0; }
+.split :is(.scanHere,.pickHere) { width: 30px; height: 30px; padding: 0; }
+.split :is(.scanHere,.pickHere) span { display: none; }
+.split .tools { gap: 4px; }
+.split .tools .tabs { gap: 8px; }
+.split .fileArea { margin-top: 10px; }
+.split footer > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.split footer input { max-width: 76px; }
+.split .tabBar .tabItem.active { flex-shrink: 0; }
+.split .listLine { grid-template-columns: 34px minmax(0,1fr) 14% 15% 122px; padding: 0 3px; }
+.split .listLine > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.previewHost .previewPane { width: clamp(240px, 23vw, 350px); }
+.divider { grid-column: 2; grid-row: 1; cursor: col-resize; touch-action: none; position: relative; background: var(--sidebar); }
+.divider::before {
+  content: ''; position: absolute; height: 38px; width: 3px; border-radius: 3px;
+  inset: 0; margin: auto; background: var(--edge);
+}
+.divider:is(:hover,:active,:focus-visible)::before { background: var(--mark); }
+.divider:hover { background: var(--tint); }
+.context { max-height: calc(100vh - 16px); overflow: auto; }
+.zipTree { max-height: 55vh; margin-top: 12px; overflow: auto; }
+.zipTree button { justify-content: flex-start; width: 100%; }
+@container panel (max-width: 535px) {
+  .listLine { grid-template-columns: 32px minmax(0,1fr) 17% 20% !important; }
+  .listLine > :last-child { display: none; }
+}
+@container panel (max-width: 400px) {
+  .heading .scanHere, .heading .pin, .heading .counter, footer :is(svg,input) { display: none; }
+  .listLine { grid-template-columns: 30px minmax(0,1fr) 25% !important; }
+  .listLine > :nth-last-child(3) { display: none; }
+  .tools .icon, .tools .switch button { width: 25px; padding: 0; }
+  .tools > .flat { display: none; }
+}
+@container panel (max-width: 300px) {
+  .heading h1, .heading .pickHere, .tools > .icon[title^="刷新"] { display: none; }
+  .tools > .menu, .tools .tabs { display: none; }
+  .tools .switch { margin-right: auto; }
+}
+@media (max-width: 1100px) {
+  .app:has(.split) .search { width: 168px; }
+  .app:has(.split) .search kbd { display:none; }
+  .previewHost .previewPane { position: absolute; top: 100px; right: 0; bottom: 0; box-shadow: var(--shadow); z-index: 5; }
+}
+
+/* Local photos rest behind a small lip, leaving the tab and silhouette visible. */
+.folderArt {
+  position: relative; height: min(78%, 136px); aspect-ratio: 5/4; max-width: 88%;
+  filter: drop-shadow(0 3px 4px #1a2e301c); container-type: inline-size;
+}
+.folderArt > svg { width: 100%; height: 100%; }
+.folderArt .photo {
+  position: absolute; inset: 11% 13% 16%; border-radius: 7%;
+  border: max(1px,2.1cqw) solid var(--ft-paper); box-shadow: 0 2px 5px #172f3840;
+  overflow: hidden; background: var(--panel); display: grid; place-items: center;
+  transform: rotate(-3deg);
+}
+.folderArt .photo img { position:absolute; inset:0; object-fit: cover; }
+.folderArt.pair .card1 { inset: 8% 29% 22% 10%; transform: rotate(-10deg); }
+.folderArt.pair .card0 { inset: 16% 10% 15% 28%; transform: rotate(7deg); z-index: 1; }
+.folderLip {
+  position: absolute; inset: 70% 3.3% 8.5%; border-radius: 0 0 6cqw 6cqw;
+  background: linear-gradient(#ffda8b, #eeb454); z-index: 2;
+  box-shadow: inset 0 1px 0 #fff5, 0 -1px 3px #643c241f;
+}
+.folderArt b {
+  position: absolute; z-index: 3; top: 54%; left: 50%; transform: translate(-50%, -50%);
+  background: var(--brand); color: white; font-size: 11cqw; letter-spacing: .02em;
+  border-radius: 5cqw; padding: 2cqw 6cqw; white-space: nowrap;
+}
+.folderArt:not(:has(.photo)) { max-height: 106px; }
+.folderArt .docTag { background: light-dark(#335776, #395770); }
+.folderArt .techTag { background: light-dark(#186758, #1b6659); }
+.folderArt:has(.photo) b { top: 81%; font-size: 9cqw; }
+.listLine .folderArt b { font-size: 22cqw; }
+.listLine .folderArt { height: 100%; }
