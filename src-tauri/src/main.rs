@@ -1,10 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets_db;
 mod catalog;
 mod fileops;
+mod governance;
 mod integration;
 mod media;
+mod projects;
 mod scan;
+mod software;
+mod space_value;
+#[cfg(test)]
+mod scan_tests;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -55,6 +62,31 @@ struct Engine {
     op_history: Mutex<Vec<fileops::OpRecord>>,
 }
 type Shared = Arc<Engine>;
+#[cfg(test)]
+impl Engine {
+    pub fn for_test(db: PathBuf, cache: PathBuf) -> Shared {
+        let prefs_path = db.with_file_name("desktop-prefs.json");
+        Arc::new(Engine {
+            db,
+            cache,
+            snapshot: Default::default(),
+            progress: Default::default(),
+            stop: AtomicBool::new(false),
+            media: Semaphore::new(2),
+            pending_open: Mutex::new(None),
+            prefs: Mutex::new(integration::DesktopPrefs::default()),
+            prefs_path,
+            tray_enabled: AtomicBool::new(false),
+            close_to_tray: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            pipe_stop: Arc::new(AtomicBool::new(false)),
+            op_progress: Mutex::new(Default::default()),
+            writing: AtomicBool::new(false),
+            op_stop: AtomicBool::new(false),
+            op_history: Mutex::new(Vec::new()),
+        })
+    }
+}
 // A scan and a file mutation both publish index changes. Keep their commit windows disjoint.
 struct WriteGuard(Shared);
 impl Drop for WriteGuard {
@@ -293,6 +325,90 @@ async fn report(
     work(move || catalog::report(&e, &root, &section, offset)).await
 }
 #[tauri::command]
+async fn projects_overview(
+    engine: State<'_, Shared>,
+    root: String,
+    stale_days: Option<i64>,
+) -> Reply<Value> {
+    let e = engine.inner().clone();
+    let days = stale_days.unwrap_or(180);
+    work(move || projects::overview(&e, &root, days)).await
+}
+#[tauri::command]
+async fn project_detail(engine: State<'_, Shared>, project_id: String) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || projects::detail(&e, &project_id)).await
+}
+#[tauri::command]
+async fn software_scan(engine: State<'_, Shared>) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || software::scan_software(&e)).await
+}
+#[tauri::command]
+async fn software_overview(engine: State<'_, Shared>) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || software::software_overview(&e)).await
+}
+#[tauri::command]
+async fn software_detail(engine: State<'_, Shared>, asset_id: String) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || software::software_detail(&e, &asset_id)).await
+}
+#[tauri::command]
+async fn space_value_report(engine: State<'_, Shared>, root: String) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || space_value::space_value_report(&e, &root)).await
+}
+#[tauri::command]
+async fn topology_graph(engine: State<'_, Shared>, root: String) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || assets_db::topology_graph(&e, &root)).await
+}
+#[tauri::command]
+async fn governance_preview(engine: State<'_, Shared>, root: String) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || governance::preview_plan(&e, &root)).await
+}
+#[tauri::command]
+async fn governance_save_plan(
+    engine: State<'_, Shared>,
+    root: String,
+    title: Option<String>,
+) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || governance::save_plan(&e, &root, title)).await
+}
+#[tauri::command]
+async fn governance_execute_quarantine(
+    engine: State<'_, Shared>,
+    action_ids: Vec<i64>,
+    confirm_token: String,
+) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || {
+        let _guard = writer(&e)?;
+        governance::execute_quarantine(&e, action_ids, &confirm_token)
+    })
+    .await
+}
+#[tauri::command]
+async fn governance_restore_quarantine(
+    engine: State<'_, Shared>,
+    action_id: i64,
+) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || {
+        let _guard = writer(&e)?;
+        governance::restore_quarantine(&e, action_id)
+    })
+    .await
+}
+#[tauri::command]
+async fn governance_history(engine: State<'_, Shared>) -> Reply<Value> {
+    let e = engine.inner().clone();
+    work(move || governance::history(&e)).await
+}
+#[tauri::command]
 fn progress(engine: State<Shared>) -> Progress {
     engine.progress.lock().unwrap().clone()
 }
@@ -347,6 +463,7 @@ async fn forget(engine: State<'_, Shared>, root: String) -> Reply<()> {
         }
         let db = catalog::connect(&e)?;
         db.execute("DELETE FROM roots WHERE path=?", [root])?;
+        assets_db::sync_all_projects_to_graph(&db, now())?;
         Ok(())
     })
     .await
@@ -421,6 +538,18 @@ fn main() {
             launch,
             name_entry,
             report,
+            projects_overview,
+            project_detail,
+            software_scan,
+            software_overview,
+            software_detail,
+            space_value_report,
+            topology_graph,
+            governance_preview,
+            governance_save_plan,
+            governance_execute_quarantine,
+            governance_restore_quarantine,
+            governance_history,
             progress,
             cancel,
             scan_folder,

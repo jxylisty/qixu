@@ -61,7 +61,7 @@ const nav: [Page, string, typeof Folder][] = [
   ['home', '概览', LayoutDashboard],
   ['files', '文件浏览', FolderOpen],
   ['scan', '资产扫描', ScanSearch],
-  ['advice', '智能整理', Sparkles],
+  ['advice', '智能治理', Sparkles],
 ]
 const win = getCurrentWindow()
 let tabSeq = 1
@@ -79,6 +79,7 @@ function makeTab(initialPath?: string): TabItem {
 function App() {
   const [system, store] = useState<System>({ quick: [], drives: [], ffmpeg: false })
   const [page, goto] = useState<Page>('files'),
+    [scanSection, setScanSection] = useState<string>('projects'),
     [settingsTab, setSettingsTab] = useState<'general' | 'integration'>('general'),
     [integrationTick, bumpIntegration] = useState(0)
   const [tabs, setTabs] = useState<TabItem[]>(() => [makeTab()]),
@@ -838,6 +839,9 @@ function App() {
             system={system}
             status={status}
             version={version}
+            bumpVersion={() => update((n) => n + 1)}
+            scanSection={scanSection}
+            setScanSection={setScanSection}
             go={go}
             notify={notify}
             scan={scan}

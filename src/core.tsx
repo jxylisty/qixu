@@ -44,8 +44,331 @@ export type Summary = {
   old: number
   similar: number
   projects: number
+  project_artifacts_bytes?: number
+  unconfirmed_git?: number
   temporary: number
   copies: number
+}
+export type ProjectSummary = {
+  id: string
+  identity_key: string
+  identity_confidence: 'high' | 'medium' | 'low'
+  root: string
+  path: string
+  name: string
+  primary_type: string
+  tech_types: string[]
+  evidence: string[]
+  parent_project_id?: string | null
+  parent_name?: string | null
+  child_count: number
+  is_monorepo: boolean
+  is_mixed: boolean
+  git_repo_path?: string | null
+  git_remote?: string | null
+  git_branch?: string | null
+  git_kind: string
+  source_bytes: number
+  source_files: number
+  doc_bytes: number
+  doc_files: number
+  dep_bytes: number
+  build_bytes: number
+  cache_bytes: number
+  test_bytes: number
+  git_bytes: number
+  other_artifact_bytes: number
+  total_bytes: number
+  inclusive_bytes: number
+  source_mtime: number
+  stale_days_ago: number
+  first_seen_at: number
+  last_seen_at: number
+  confidence: 'high' | 'medium' | 'low'
+  scan_status: 'active' | 'unreadable'
+  previous_paths: string[]
+  backup_count: number
+  backup_bytes: number
+  sibling_paths_count: number
+}
+export type ArtifactRecord = {
+  id: number
+  project_id?: string | null
+  project_name?: string | null
+  project_type?: string | null
+  path: string
+  name: string
+  category:
+    | 'dependency'
+    | 'build_artifact'
+    | 'cache'
+    | 'test_artifact'
+    | 'git_history'
+    | 'documentation'
+    | 'backup'
+    | 'unconfirmed'
+  artifact_kind: string
+  bytes: number
+  file_count: number
+  dir_count: number
+  mtime: number
+  regenerability: 'high' | 'medium' | 'uncertain' | 'none'
+  confidence: 'high' | 'medium' | 'low'
+  needs_review: boolean
+  evidence: string
+  scan_status: 'active' | 'unreadable'
+}
+export type BackupLink = {
+  project_id: string
+  project_name: string
+  path: string
+  name: string
+  kind: 'archive_backup' | 'folder_backup' | 'same_project_clone'
+  bytes: number
+  mtime: number
+  confidence: 'high' | 'medium' | 'low'
+  needs_review: boolean
+  evidence: string
+}
+export type UnassignedDir = {
+  path: string
+  name: string
+  kind: 'standalone_git' | 'orphan_artifact' | 'unrecognized_dir'
+  bytes: number
+  file_count: number
+  mtime: number
+  reason: string
+}
+export type TypeDistItem = {
+  primary_type: string
+  count: number
+  bytes: number
+}
+export type ArchaeologyOverview = {
+  counts: {
+    projects: number
+    monorepos: number
+    mixed: number
+    submodules: number
+    stale: number
+    backups: number
+    migrated: number
+    unclassified_git: number
+    unassigned: number
+  }
+  storage: {
+    total_project_bytes: number
+    source_bytes: number
+    dep_bytes: number
+    build_bytes: number
+    cache_bytes: number
+    test_bytes: number
+    git_bytes: number
+    doc_bytes: number
+    other_bytes: number
+    artifact_total_bytes: number
+  }
+  type_distribution: TypeDistItem[]
+  projects: ProjectSummary[]
+  artifacts: ArtifactRecord[]
+  backups: BackupLink[]
+  unassigned: UnassignedDir[]
+}
+export type ProjectDetailData = {
+  project: ProjectSummary
+  parent: ProjectSummary | null
+  children: ProjectSummary[]
+  siblings: ProjectSummary[]
+  artifacts: ArtifactRecord[]
+}
+export type SoftwareItem = {
+  id: string
+  identity_key: string
+  name: string
+  install_dir?: string | null
+  publisher: string
+  version: string
+  install_source: string
+  status: string
+  confidence: 'high' | 'medium' | 'low'
+  evidence: string[]
+  total_bytes: number
+  reclaimable_bytes: number
+  last_seen_at: number
+  running_processes: number
+  startups: number
+  services: number
+  shortcuts: number
+}
+export type SoftwareLeftover = {
+  id: string
+  name: string
+  path?: string | null
+  bytes: number
+  file_count: number
+  mtime: number
+  confidence: 'high' | 'medium' | 'low'
+  evidence: string
+}
+export type SoftwareOverview = {
+  last_scan: number
+  counts: {
+    installed: number
+    msix: number
+    with_running_process: number
+    with_startup: number
+    with_service: number
+    leftovers: number
+  }
+  storage: {
+    install_bytes: number
+    cache_bytes: number
+    log_bytes: number
+    config_bytes: number
+    user_data_bytes: number
+    leftover_bytes: number
+  }
+  installed: SoftwareItem[]
+  leftovers: SoftwareLeftover[]
+}
+export type SoftwareFootprint = {
+  id: number
+  footprint_type: string
+  role: string
+  locator: string
+  name: string
+  bytes: number
+  file_count: number
+  mtime: number
+  regenerability: 'high' | 'medium' | 'uncertain' | 'none'
+  confidence: 'high' | 'medium' | 'low'
+  needs_review: boolean
+  evidence: string
+}
+export type SoftwareDetailData = {
+  software: SoftwareItem & { metadata?: Record<string, unknown> }
+  footprints: SoftwareFootprint[]
+  related_projects: {
+    asset_id: string
+    name: string
+    path?: string | null
+    tech: string
+    edge_type: string
+    evidence: string
+  }[]
+}
+export type SpaceValueReport = {
+  buckets: {
+    total_evaluated: number
+    core_irreplaceable: number
+    regenerable_dev: number
+    caution_review: number
+    duplicates: number
+    unassigned_leftover: number
+  }
+  consumers: {
+    asset_id: string
+    kind: string
+    name: string
+    path: string
+    why_it_exists: string
+    total_bytes: number
+    reclaimable_bytes: number
+    confidence: string
+  }[]
+  snapshots: {
+    id: number
+    captured_at: number
+    scope: string
+    total_bytes: number
+    file_count: number
+    project_count: number
+    software_count: number
+    reclaimable_bytes: number
+    duplicate_bytes: number
+    delta_bytes: number
+    delta_files: number
+  }[]
+  growing_items: {
+    scope: string
+    path: string
+    name: string
+    prev_bytes: number
+    current_bytes: number
+    delta_bytes: number
+    growth_pct: number
+  }[]
+}
+export type GovernanceActionItem = {
+  id?: number
+  plan_id?: string
+  asset_id?: string | null
+  target_path: string
+  name?: string
+  action_kind: 'quarantine' | 'review_manual'
+  category: string
+  bytes: number
+  risk_level: 'low' | 'medium' | 'high'
+  confidence: 'high' | 'medium' | 'low'
+  fact_type?: 'fact' | 'heuristic'
+  regenerability: 'high' | 'medium' | 'uncertain' | 'none'
+  evidence: string
+  status?: 'proposed' | 'quarantined' | 'restored' | 'skipped' | 'failed'
+  quarantine_path?: string | null
+  executed_at?: number | null
+  restored_at?: number | null
+}
+export type GovernancePreviewData = {
+  summary: {
+    total_items: number
+    quarantinable_count: number
+    low_risk_bytes: number
+    medium_risk_bytes: number
+    high_risk_bytes: number
+  }
+  actions: GovernanceActionItem[]
+}
+export type GovernanceHistoryData = {
+  plans: {
+    id: string
+    created_at: number
+    title: string
+    status: string
+    summary: Record<string, unknown>
+  }[]
+  actions: GovernanceActionItem[]
+}
+export type TopologyNode = {
+  id: string
+  asset_id: string
+  tier: 1 | 2 | 3 | 4
+  kind: string
+  label: string
+  sublabel: string
+  path?: string
+  bytes: number
+  reclaimable_bytes: number
+  confidence: string
+  status: string
+}
+export type TopologyEdge = {
+  from: string
+  to: string
+  edge_type: string
+  confidence: string
+  evidence: string
+}
+export type TopologyGraphData = {
+  nodes: TopologyNode[]
+  edges: TopologyEdge[]
+  stats: {
+    total_nodes: number
+    total_edges: number
+    tier1_software: number
+    tier2_projects: number
+    tier3_footprints: number
+    tier4_backups_leftovers: number
+  }
 }
 export type Progress = {
   phase: string

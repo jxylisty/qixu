@@ -9,8 +9,21 @@ pub fn connect(e: &Engine) -> Result<Connection> {
     c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE;")?;
     Ok(c)
 }
+fn ensure_column(c: &Connection, table: &str, col: &str, ddl: &str) -> Result<()> {
+    let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name.eq_ignore_ascii_case(col));
+    if !exists {
+        c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl};"))?;
+    }
+    Ok(())
+}
+
 pub fn init(e: &Engine) -> Result<()> {
-    connect(e)?.execute_batch("
+    let c = connect(e)?;
+    c.execute_batch("
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY,last INTEGER DEFAULT 0,complete INTEGER DEFAULT 0,errors INTEGER DEFAULT 0,skipped INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS scan_rules(root TEXT PRIMARY KEY REFERENCES roots(path) ON DELETE CASCADE, skip_names TEXT);
@@ -30,6 +43,241 @@ pub fn init(e: &Engine) -> Result<()> {
     CREATE INDEX IF NOT EXISTS by_hash ON items(digest) WHERE digest IS NOT NULL;
     CREATE INDEX IF NOT EXISTS by_name ON items(name COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS similar(a TEXT,b TEXT,distance INTEGER,root TEXT REFERENCES roots(path) ON DELETE CASCADE,PRIMARY KEY(a,b));")?;
+
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < 1 {
+        ensure_column(&c, "roots", "active_gen", "INTEGER DEFAULT 0")?;
+        ensure_column(&c, "roots", "dirty", "INTEGER DEFAULT 0")?;
+        ensure_column(&c, "roots", "last_error", "TEXT DEFAULT ''")?;
+
+        ensure_column(&c, "items", "prehash", "TEXT")?;
+        ensure_column(&c, "items", "vol_serial", "INTEGER DEFAULT 0")?;
+        ensure_column(&c, "items", "file_id_hi", "INTEGER DEFAULT 0")?;
+        ensure_column(&c, "items", "file_id_lo", "INTEGER DEFAULT 0")?;
+        ensure_column(&c, "items", "nlink", "INTEGER DEFAULT 1")?;
+
+        c.execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS by_size_prehash ON items(bytes,prehash) WHERE prehash IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS by_file_id ON items(vol_serial,file_id_hi,file_id_lo) WHERE vol_serial!=0;
+            CREATE TABLE IF NOT EXISTS items_stage(
+                path TEXT PRIMARY KEY,
+                root TEXT NOT NULL,
+                parent TEXT NOT NULL,
+                name TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                mtime INTEGER NOT NULL,
+                gen INTEGER NOT NULL,
+                empty INTEGER DEFAULT 0,
+                digest TEXT,
+                prehash TEXT,
+                phash INTEGER,
+                project TEXT,
+                vol_serial INTEGER DEFAULT 0,
+                file_id_hi INTEGER DEFAULT 0,
+                file_id_lo INTEGER DEFAULT 0,
+                nlink INTEGER DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS scan_issues(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                root TEXT NOT NULL REFERENCES roots(path) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS issues_by_root ON scan_issues(root);
+            PRAGMA user_version=1;
+            ",
+        )?;
+    }
+
+    if version < 2 {
+        c.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS projects(
+                id TEXT PRIMARY KEY,
+                identity_key TEXT NOT NULL,
+                identity_confidence TEXT NOT NULL,
+                root TEXT NOT NULL REFERENCES roots(path) ON DELETE CASCADE,
+                path TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                primary_type TEXT NOT NULL,
+                tech_types TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                parent_project_id TEXT,
+                is_monorepo INTEGER NOT NULL DEFAULT 0,
+                is_mixed INTEGER NOT NULL DEFAULT 0,
+                git_repo_path TEXT,
+                git_remote TEXT,
+                git_branch TEXT,
+                git_kind TEXT NOT NULL DEFAULT 'none',
+                source_bytes INTEGER NOT NULL DEFAULT 0,
+                source_files INTEGER NOT NULL DEFAULT 0,
+                doc_bytes INTEGER NOT NULL DEFAULT 0,
+                doc_files INTEGER NOT NULL DEFAULT 0,
+                dep_bytes INTEGER NOT NULL DEFAULT 0,
+                build_bytes INTEGER NOT NULL DEFAULT 0,
+                cache_bytes INTEGER NOT NULL DEFAULT 0,
+                test_bytes INTEGER NOT NULL DEFAULT 0,
+                git_bytes INTEGER NOT NULL DEFAULT 0,
+                other_artifact_bytes INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                inclusive_bytes INTEGER NOT NULL DEFAULT 0,
+                source_mtime INTEGER NOT NULL DEFAULT 0,
+                first_seen_at INTEGER NOT NULL DEFAULT 0,
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                confidence TEXT NOT NULL DEFAULT 'high',
+                scan_status TEXT NOT NULL DEFAULT 'active',
+                previous_paths TEXT NOT NULL DEFAULT '[]',
+                gen INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS projects_by_root ON projects(root);
+            CREATE INDEX IF NOT EXISTS projects_by_identity ON projects(identity_key);
+            CREATE INDEX IF NOT EXISTS projects_by_parent ON projects(parent_project_id);
+            CREATE INDEX IF NOT EXISTS projects_by_type ON projects(primary_type);
+
+            CREATE TABLE IF NOT EXISTS project_artifacts(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                root TEXT NOT NULL REFERENCES roots(path) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                artifact_kind TEXT NOT NULL,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                dir_count INTEGER NOT NULL DEFAULT 0,
+                mtime INTEGER NOT NULL DEFAULT 0,
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                regenerability TEXT NOT NULL,
+                confidence TEXT NOT NULL,
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                evidence TEXT NOT NULL DEFAULT '',
+                scan_status TEXT NOT NULL DEFAULT 'active',
+                gen INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(root, path, category)
+            );
+            CREATE INDEX IF NOT EXISTS artifacts_by_project ON project_artifacts(project_id);
+            CREATE INDEX IF NOT EXISTS artifacts_by_root ON project_artifacts(root);
+            CREATE INDEX IF NOT EXISTS artifacts_by_category ON project_artifacts(category);
+            PRAGMA user_version=2;
+            ",
+        )?;
+    }
+
+    if version < 3 {
+        c.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS assets(
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                identity_key TEXT NOT NULL,
+                identity_confidence TEXT NOT NULL,
+                name TEXT NOT NULL,
+                primary_path TEXT,
+                publisher TEXT DEFAULT '',
+                version TEXT DEFAULT '',
+                install_source TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                confidence TEXT NOT NULL DEFAULT 'high',
+                evidence TEXT NOT NULL DEFAULT '[]',
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                reclaimable_bytes INTEGER NOT NULL DEFAULT 0,
+                first_seen_at INTEGER NOT NULL DEFAULT 0,
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                previous_paths TEXT NOT NULL DEFAULT '[]',
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS assets_by_kind ON assets(kind);
+            CREATE INDEX IF NOT EXISTS assets_by_identity ON assets(identity_key);
+            CREATE INDEX IF NOT EXISTS assets_by_status ON assets(status);
+
+            CREATE TABLE IF NOT EXISTS asset_footprints(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id TEXT REFERENCES assets(id) ON DELETE CASCADE,
+                footprint_type TEXT NOT NULL,
+                role TEXT NOT NULL,
+                locator TEXT NOT NULL,
+                name TEXT NOT NULL,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                mtime INTEGER NOT NULL DEFAULT 0,
+                regenerability TEXT NOT NULL DEFAULT 'none',
+                confidence TEXT NOT NULL DEFAULT 'medium',
+                needs_review INTEGER NOT NULL DEFAULT 0,
+                evidence TEXT NOT NULL DEFAULT '',
+                scan_status TEXT NOT NULL DEFAULT 'active',
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(footprint_type, role, locator)
+            );
+            CREATE INDEX IF NOT EXISTS fp_by_asset ON asset_footprints(asset_id);
+            CREATE INDEX IF NOT EXISTS fp_by_role ON asset_footprints(role);
+            CREATE INDEX IF NOT EXISTS fp_by_type ON asset_footprints(footprint_type);
+
+            CREATE TABLE IF NOT EXISTS asset_edges(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                from_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                to_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                edge_type TEXT NOT NULL,
+                confidence TEXT NOT NULL DEFAULT 'high',
+                evidence TEXT NOT NULL DEFAULT '',
+                last_seen_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(from_asset_id, to_asset_id, edge_type)
+            );
+            CREATE INDEX IF NOT EXISTS edges_from ON asset_edges(from_asset_id);
+            CREATE INDEX IF NOT EXISTS edges_to ON asset_edges(to_asset_id);
+
+            CREATE TABLE IF NOT EXISTS asset_snapshots(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                captured_at INTEGER NOT NULL,
+                scope TEXT NOT NULL,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                file_count INTEGER NOT NULL DEFAULT 0,
+                project_count INTEGER NOT NULL DEFAULT 0,
+                software_count INTEGER NOT NULL DEFAULT 0,
+                reclaimable_bytes INTEGER NOT NULL DEFAULT 0,
+                duplicate_bytes INTEGER NOT NULL DEFAULT 0,
+                breakdown_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS snap_by_scope ON asset_snapshots(scope, captured_at DESC);
+
+            CREATE TABLE IF NOT EXISTS governance_plans(
+                id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'proposed',
+                summary_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE TABLE IF NOT EXISTS governance_actions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                plan_id TEXT NOT NULL REFERENCES governance_plans(id) ON DELETE CASCADE,
+                asset_id TEXT,
+                target_path TEXT NOT NULL,
+                action_kind TEXT NOT NULL,
+                category TEXT NOT NULL,
+                bytes INTEGER NOT NULL DEFAULT 0,
+                risk_level TEXT NOT NULL,
+                confidence TEXT NOT NULL,
+                regenerability TEXT NOT NULL,
+                evidence TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'proposed',
+                quarantine_path TEXT,
+                executed_at INTEGER,
+                restored_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS gov_act_by_plan ON governance_actions(plan_id);
+
+            PRAGMA user_version=3;
+            ",
+        )?;
+        assets_db::sync_all_projects_to_graph(&c, now())?;
+    }
+
+    c.execute("DELETE FROM items_stage", [])?;
     Ok(())
 }
 pub fn ext(p: &Path) -> String {
@@ -221,9 +469,11 @@ pub fn report(e: &Engine, root: &str, section: &str, offset: i64) -> Result<Valu
     let c = connect(e)?;
     let scope = "(?1='' OR root=?1)";
     let old = now() - 365 * 86400 * 1_000_000_000i64;
+    let phys_expr = "CASE WHEN vol_serial!=0 THEN printf('%d:%d:%d',vol_serial,file_id_hi,file_id_lo) ELSE path END";
+
     if section == "summary" {
-        let roots=c.prepare("SELECT path,last,complete,errors,skipped FROM roots ORDER BY last DESC")?
-            .query_map([],|r|Ok(json!({"path":r.get::<_,String>(0)?,"last":r.get::<_,i64>(1)?,"complete":r.get::<_,bool>(2)?,"errors":r.get::<_,i64>(3)?,"skipped":r.get::<_,i64>(4)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let roots=c.prepare("SELECT path,last,complete,errors,skipped,coalesce(dirty,0) FROM roots ORDER BY last DESC")?
+            .query_map([],|r|Ok(json!({"path":r.get::<_,String>(0)?,"last":r.get::<_,i64>(1)?,"complete":r.get::<_,bool>(2)?,"errors":r.get::<_,i64>(3)?,"skipped":r.get::<_,i64>(4)?,"dirty":r.get::<_,bool>(5)?})))?.collect::<Result<Vec<_>,_>>()?;
         let groups=c.prepare(&format!("SELECT kind,count(*),sum(bytes) FROM items WHERE {scope} GROUP BY kind ORDER BY sum(bytes) DESC"))?
             .query_map([root],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"count":r.get::<_,i64>(1)?,"bytes":r.get::<_,i64>(2)?})))?.collect::<Result<Vec<_>,_>>()?;
         let scalar = |expr: &str| -> Result<i64> { Ok(c.query_row(expr, [root], |r| r.get(0))?) };
@@ -232,14 +482,41 @@ pub fn report(e: &Engine, root: &str, section: &str, offset: i64) -> Result<Valu
                 "SELECT count(*) FROM items WHERE {scope} AND {filter}"
             ))
         };
-        let (dups,saved):(i64,i64)=c.query_row(&format!("SELECT count(*),coalesce(sum((n-1)*bytes),0) FROM (SELECT count(*) n,bytes FROM items WHERE {scope} AND digest IS NOT NULL GROUP BY digest HAVING count(*)>1)"),[root],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let dup_sql = format!(
+            "SELECT count(*), coalesce(sum((phys_n - 1) * b), 0)
+             FROM (
+                 SELECT count(DISTINCT {phys_expr}) AS phys_n,
+                        max(bytes) AS b,
+                        max(CASE WHEN ?1='' OR root=?1 THEN 1 ELSE 0 END) AS in_scope
+                 FROM items
+                 WHERE digest IS NOT NULL
+                 GROUP BY digest
+                 HAVING count(DISTINCT {phys_expr}) > 1 AND in_scope = 1
+             )"
+        );
+        let (dups, saved): (i64, i64) =
+            c.query_row(&dup_sql, [root], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let projects_count = scalar(&format!(
+            "SELECT count(*) FROM projects WHERE {scope} AND primary_type!='unclassified_git'"
+        ))?;
+        let proj_art_bytes = scalar(&format!(
+            "SELECT coalesce(sum(dep_bytes+build_bytes+cache_bytes+test_bytes+other_artifact_bytes),0) FROM projects WHERE {scope}"
+        ))? + scalar(&format!(
+            "SELECT coalesce(sum(bytes),0) FROM project_artifacts WHERE {scope} AND project_id IS NULL AND category NOT IN ('backup','documentation')"
+        ))?;
+        let unconfirmed_git = scalar(&format!(
+            "SELECT count(*) FROM projects WHERE {scope} AND primary_type='unclassified_git'"
+        ))?;
         Ok(
             json!({"roots":roots,"groups":groups,"dups":dups,"saved":saved,"empty":count("empty=1")?,
             "old":count(&format!("kind!='folder' AND mtime BETWEEN 1 AND {old}"))?,
             "similar":scalar(&format!("SELECT count(*) FROM similar WHERE {scope}"))?,
-            "projects":count("project IS NOT NULL")?+scalar(&format!("SELECT count(*) FROM root_projects WHERE {scope}"))?,
+            "projects":projects_count,
+            "project_artifacts_bytes":proj_art_bytes,
+            "unconfirmed_git":unconfirmed_git,
             "temporary":count("ext IN ('tmp','part','crdownload','bak')")?,
-            "copies":count("kind!='folder' AND (name GLOB '* ([0-9])*.*' OR name LIKE '%副本%' OR name LIKE '% - copy%')")?}),
+            "copies":count("kind!='folder' AND (name GLOB '* ([0-9])*.*' OR name LIKE '%副本%' OR name LIKE '% - copy%')")?,
+            "issues":scalar(&format!("SELECT count(*) FROM scan_issues WHERE {scope}"))?}),
         )
     } else {
         let (filter,order,note)=match section{
@@ -250,17 +527,41 @@ pub fn report(e: &Engine, root: &str, section: &str, offset: i64) -> Result<Valu
             "projects"=>("project IS NOT NULL","bytes DESC","project"),
             "temporary"=>("ext IN ('tmp','part','crdownload','bak')","bytes DESC","NULL"),
             "copies"=>("kind!='folder' AND (name GLOB '* ([0-9])*.*' OR name LIKE '%副本%' OR name LIKE '% - copy%')","name","NULL"),
-            "dups"=>("digest IN (SELECT digest FROM items WHERE (?1='' OR root=?1) AND digest IS NOT NULL GROUP BY digest HAVING count(*)>1)","bytes DESC,digest,path","substr(digest,1,10)"),
+            "dups"=>("1","bytes DESC,digest,path","substr(digest,1,10)"),
             "similar"=>("1","distance","NULL"),
+            "issues"=>("1","id","NULL"),
             k if ["image","video","doc","code","archive","audio","app","other"].contains(&k)=>("kind=?3","bytes DESC","NULL"),
             _=>bail!("未知分类")
         };
         let sql = if section == "similar" {
             format!("SELECT a,i.name,i.ext,i.kind,i.bytes,i.mtime,b FROM (SELECT * FROM similar WHERE {scope}) s JOIN items i ON i.path=s.a ORDER BY distance,a LIMIT 61 OFFSET ?2")
         } else if section == "projects" {
-            format!("SELECT path,name,ext,kind,bytes,mtime,project FROM items WHERE {scope} AND project IS NOT NULL
-                UNION ALL SELECT root,name,'','folder',bytes,mtime,project FROM root_projects WHERE {scope}
-                ORDER BY bytes DESC,path LIMIT 61 OFFSET ?2")
+            format!(
+                "SELECT path,name,'','folder',inclusive_bytes,source_mtime,primary_type
+                 FROM projects
+                 WHERE {scope} AND primary_type!='unclassified_git'
+                 ORDER BY inclusive_bytes DESC,path LIMIT 61 OFFSET ?2"
+            )
+        } else if section == "dups" {
+            format!(
+                "SELECT path,name,ext,kind,bytes,mtime,substr(digest,1,10)
+                 FROM items
+                 WHERE digest IN (
+                     SELECT digest FROM items
+                     WHERE digest IS NOT NULL
+                     GROUP BY digest
+                     HAVING count(DISTINCT {phys_expr}) > 1
+                        AND max(CASE WHEN ?1='' OR root=?1 THEN 1 ELSE 0 END) = 1
+                 )
+                 ORDER BY bytes DESC,digest,path LIMIT 61 OFFSET ?2"
+            )
+        } else if section == "issues" {
+            format!(
+                "SELECT path,path,'','other',0,0,(stage || ':' || kind || ' ' || message)
+                 FROM scan_issues
+                 WHERE {scope}
+                 ORDER BY id LIMIT 61 OFFSET ?2"
+            )
         } else {
             format!("SELECT path,name,ext,kind,bytes,mtime,{note} FROM items WHERE {scope} AND {filter} ORDER BY {order},path LIMIT 61 OFFSET ?2")
         };
@@ -408,6 +709,7 @@ fn sync_index(e: &Engine, removed: &[PathBuf], added: &[PathBuf]) -> Result<()> 
                 }
             }
         }
+        let touched = !dirs.is_empty() || removed.iter().any(|p| base.starts_with(p));
         for dir in dirs.into_iter().rev() {
             let path = path_string(&dir);
             let (bytes,last):(i64,i64)=tx.prepare_cached("SELECT coalesce(sum(bytes),0),coalesce(max(mtime),0) FROM items WHERE parent=?")?
@@ -437,6 +739,9 @@ fn sync_index(e: &Engine, removed: &[PathBuf], added: &[PathBuf]) -> Result<()> 
                 )?
                 .execute(params![bytes, mtime, empty, marker, path])?;
             }
+        }
+        if touched {
+            tx.execute("UPDATE roots SET dirty=1 WHERE path=?", [&root])?;
         }
     }
     tx.commit()?;

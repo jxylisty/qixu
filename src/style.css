@@ -2297,3 +2297,401 @@ footer {
 .conflictList > .row:last-child {
   border-bottom: 0;
 }
+
+
+/* Project Archaeology (P1 Digital Asset Relationship Engine) */
+.archWrap {
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.archNotice {
+  margin-bottom: 0;
+  padding: 12px 16px;
+}
+.archKpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.archKpi {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.archKpi > span {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 6px;
+}
+.archKpi > strong {
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--ink);
+  line-height: 1.2;
+}
+.archKpi > strong > small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.archKpi > small {
+  font-size: 11.5px;
+  color: var(--second);
+}
+.archGrid {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 12px;
+}
+.archPanel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.archPanel h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.archTypes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.archTypePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--second);
+}
+.archTypePill i,
+.archLegend i,
+.archTypeDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.archTypePill small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.archTypePill b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.archTypePill:hover,
+.archTypePill.active {
+  border-color: var(--mark);
+  background: var(--faint);
+  color: var(--accent);
+}
+.archBar {
+  display: flex;
+  height: 6px;
+  width: 100%;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--well);
+  gap: 1px;
+  margin-top: 6px;
+}
+.archBar.large {
+  height: 11px;
+  margin-top: 2px;
+}
+.archSeg {
+  height: 100%;
+  min-width: 2px;
+}
+.archLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--second);
+}
+.archLegend > span {
+  gap: 6px;
+}
+.archLegend b {
+  color: var(--ink);
+  font-weight: 550;
+}
+.archSubTabs {
+  border-bottom: 1px solid var(--line);
+}
+.archFilterBar {
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.archSearch {
+  flex: 1;
+  max-width: 340px;
+  height: 33px;
+  padding: 0 10px;
+  gap: 7px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  color: var(--muted);
+}
+.archSearch input {
+  border: none;
+  background: transparent;
+  width: 100%;
+  font-size: 13px;
+  color: var(--ink);
+}
+.archScroll {
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.archRow {
+  padding: 11px 14px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.archRow:last-child {
+  border-bottom: 0;
+}
+.archRow:hover {
+  background: var(--panel);
+}
+.archMain {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.archTitleLine {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.archTitleLine b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.archMetaCol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 110px;
+  flex-shrink: 0;
+}
+.archMetaCol b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.archMetaCol small,
+.archEvidence {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.archIconMuted,
+.archChevron {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.archEmpty {
+  padding: 20px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+.regen-high,
+.conf-high {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.regen-med,
+.conf-med {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.regen-warn,
+.conf-low {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.regen-none {
+  background: var(--well);
+  color: var(--second);
+}
+.dialog:has(.archDetail) {
+  width: min(860px, 88vw);
+}
+.archDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 12px;
+}
+.archDetailHead {
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.archDetailSection h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--second);
+}
+.archKv {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12.5px;
+}
+.archKv > span:nth-child(odd) {
+  color: var(--muted);
+}
+.archKv code {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  background: var(--panel);
+  padding: 1px 6px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.archRelRow {
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.archDetailArtifacts {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.archArtRow {
+  padding: 9px 12px;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.archArtRow:last-child {
+  border-bottom: 0;
+}
+@media (max-width: 1040px) {
+  .archKpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .archGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* P5 Digital Asset Topology */
+.topoTierBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--muted);
+}
+.topoTierBtn i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.topoTierBtn.on {
+  border-color: var(--mark);
+  background: var(--faint);
+  color: var(--ink);
+  font-weight: 550;
+}
+.topoCanvasWrap {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  max-height: 54vh;
+}
+.topoSvg {
+  display: block;
+}
+.topoTierHeader {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--second);
+}
+.topoEdge {
+  fill: none;
+  stroke: var(--edge);
+  stroke-width: 1.5;
+  opacity: 0.72;
+  transition: opacity 0.15s, stroke 0.15s;
+}
+.topoEdge.hot {
+  stroke: var(--mark);
+  stroke-width: 2.3;
+  opacity: 1;
+}
+.topoEdge.dim {
+  opacity: 0.14;
+}
+.topoNode {
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.topoNode.dim {
+  opacity: 0.3;
+}
+.topoNode > rect:first-child {
+  fill: var(--bg);
+  stroke: var(--edge);
+  stroke-width: 1;
+}
+.topoNode:hover > rect:first-child,
+.topoNode.selected > rect:first-child {
+  stroke: var(--mark);
+  stroke-width: 2;
+}
+.topoTitle {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+.topoSub {
+  font-size: 10.5px;
+  fill: var(--muted);
+}
+.topoRelList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.topoRelRow {
+  gap: 8px;
+  font-size: 12.5px;
+}

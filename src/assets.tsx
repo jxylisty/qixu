@@ -19,8 +19,6 @@ import {
   FolderGit2,
   Trash2,
   RefreshCw,
-  ShieldCheck,
-  Lightbulb,
   FileQuestion,
   FileClock,
   ChartPie,
@@ -46,8 +44,12 @@ import {
   type Drive,
 } from './core'
 import { Viewer } from './preview'
-import { localRules } from './advice'
 import IntegrationSettings from './integration'
+import ProjectArchaeology from './archaeology'
+import SoftwareArchaeology from './software'
+import SpaceValueView from './space'
+import AssetTopology from './topology'
+import GovernanceCenter from './governance'
 export type Page = 'home' | 'files' | 'scan' | 'advice' | 'settings'
 type Props = {
   page: Page
@@ -55,6 +57,9 @@ type Props = {
   system: System
   status?: Progress
   version: number
+  bumpVersion?: () => void
+  scanSection?: string
+  setScanSection?: (v: string) => void
   go: (path: string) => void
   notify: Notify
   scan: (path?: string) => void
@@ -336,8 +341,11 @@ export default function Assets(p: Props) {
     [s, put] = useState<Summary>(),
     [error, fail] = useState(''),
     [version, update] = useState(0),
-    [section, choose] = useState('large'),
+    [localSection, setLocalSection] = useState('large'),
     [dialog, setDialog] = useState('')
+  const section = p.scanSection ?? localSection
+  const choose = p.setScanSection ?? setLocalSection
+  const bump = p.bumpVersion ?? (() => update((v) => v + 1))
   const [store, save] = useState<{ size: number; count: number; db: string; dbSize: number }>(),
     [remove, ask] = useState(''),
     [localTab, setLocalTab] = useState<'general' | 'integration'>('general')
@@ -371,7 +379,7 @@ export default function Assets(p: Props) {
   const folders = s?.groups.find((v) => v.kind === 'folder')?.count || 0
   const files = groups.reduce((a, b) => a + b.count, 0),
     bytes = groups.reduce((a, b) => a + b.bytes, 0)
-  const titles = { home: '概览', files: '文件浏览', scan: '资产扫描', advice: '智能整理', settings: '设置' }
+  const titles = { home: '概览', files: '文件浏览', scan: '资产扫描', advice: '智能治理', settings: '设置' }
   let angle = 0
   const stops = groups
     .filter((g) => g.bytes > 0)
@@ -615,44 +623,13 @@ export default function Assets(p: Props) {
                     </div>
                   )}
                   {page === 'advice' ? (
-                    <>
-                      <div className="callout row">
-                        <ShieldCheck />
-                        <div>
-                          <b>本地规则分析 · 仅提供建议</b>
-                          <p>
-                            依据已索引的名称、扩展名、时间、项目标记与内容摘要判断。不会移动或删除文件。
-                          </p>
-                        </div>
-                      </div>
-                      {localRules.analyze(s).map((a) => {
-                        const Glyph = panels[a.section]?.[1] || kinds[a.section]?.[1] || Lightbulb
-                        const tone = panelTones[a.section] || 'brand'
-                        return (
-                          <button
-                            className="advice row"
-                            key={a.section}
-                            onClick={() => setDialog(a.section)}
-                          >
-                            <span className={'badge tone-' + tone}>
-                              <Glyph />
-                            </span>
-                            <div className="space">
-                              <div className="row">
-                                <h3>{a.title}</h3>
-                                <span className={'tag ' + (a.inferred ? 'guess' : '')}>
-                                  {a.inferred ? '推测' : '索引事实'}
-                                </span>
-                              </div>
-                              <p>{a.fact}</p>
-                              <p>{a.action}</p>
-                            </div>
-                            <ChevronRight />
-                          </button>
-                        )
-                      })}
-                      {!localRules.analyze(s).length && <p>当前索引没有可用的整理建议。</p>}
-                    </>
+                    <GovernanceCenter
+                      root={root}
+                      version={p.version}
+                      go={go}
+                      notify={notify}
+                      bumpVersion={bump}
+                    />
                   ) : (
                     <>
                       <div className="metrics">
@@ -707,7 +684,18 @@ export default function Assets(p: Props) {
                             const [label, Glyph] = panels[k]
                             const tone = panelTones[k] || 'slate'
                             return (
-                              <button key={k} className="finding" onClick={() => setDialog(k)}>
+                              <button
+                                key={k}
+                                className="finding"
+                                onClick={() => {
+                                  if (k === 'projects') {
+                                    p.goto('scan')
+                                    choose('projects')
+                                  } else {
+                                    setDialog(k)
+                                  }
+                                }}
+                              >
                                 <span className={'toneBadge tone-' + tone}>
                                   <Glyph />
                                 </span>
@@ -731,24 +719,43 @@ export default function Assets(p: Props) {
                         <>
                           <div className="block">
                             <div className="tabs">
-                              {['large', 'folders', 'projects'].map((k) => (
+                              {(
+                                [
+                                  ['large', '大文件'],
+                                  ['folders', '大文件夹'],
+                                  ['projects', '项目考古'],
+                                  ['software', '软件考古'],
+                                  ['space', '空间价值'],
+                                  ['topology', '资产拓扑'],
+                                ] as const
+                              ).map(([k, label]) => (
                                 <button
                                   className={section === k ? 'chosen' : ''}
                                   key={k}
                                   onClick={() => choose(k)}
                                 >
-                                  {panels[k][0]}
+                                  {label}
                                 </button>
                               ))}
                             </div>
-                            <ReportList
-                              section={section}
-                              root={root}
-                              key={section + root}
-                              version={p.version}
-                              go={go}
-                              notify={notify}
-                            />
+                            {section === 'projects' ? (
+                              <ProjectArchaeology root={root} version={p.version} go={go} notify={notify} />
+                            ) : section === 'software' ? (
+                              <SoftwareArchaeology version={p.version} go={go} notify={notify} bumpVersion={bump} />
+                            ) : section === 'space' ? (
+                              <SpaceValueView root={root} version={p.version} go={go} notify={notify} />
+                            ) : section === 'topology' ? (
+                              <AssetTopology root={root} version={p.version} go={go} notify={notify} />
+                            ) : (
+                              <ReportList
+                                section={section}
+                                root={root}
+                                key={section + root}
+                                version={p.version}
+                                go={go}
+                                notify={notify}
+                              />
+                            )}
                           </div>
                           {entries}
                         </>
